@@ -120,6 +120,7 @@ function createHarness(options = {}) {
   let hoverSyncs = 0;
   let heldCancellations = 0;
   const context = vm.createContext({
+    browserBridge: null,
     fs,
     path,
     structuredClone,
@@ -148,10 +149,12 @@ function createHarness(options = {}) {
       error: (...messages) => errors.push(messages)
     },
     broadcast: (channel, payload) => broadcasts.push({ channel, payload: plain(payload) }),
-    globalShortcut: { unregisterAll() {} },
-    hookHotkeys: { apply() {}, cancelHeld: () => { heldCancellations += 1; } },
+    hookHotkeys: { apply() {}, cancelPending() {}, cancelHeld: () => { heldCancellations += 1; } },
     resetGamepadSession() {},
     stopGamepadPoller() {},
+    // 托盘是我们加的：退出回调会销毁托盘、刷新菜单，测试里给空实现
+    destroyTray() {},
+    rebuildTrayMenu() {},
     DEFAULT_GAMEPAD,
     DEFAULT_BEARING_LAYOUTS,
     loadBearingLayouts
@@ -162,10 +165,6 @@ function createHarness(options = {}) {
     'let saveTimer = null;',
     'let win = null;',
     'let playbackGuest = null;',
-    'let launcherTray;',
-    'let mediaOverlayPlayback;',
-    'let updates;',
-    'let quittingFromConsole = false;',
     'let playbackToken = 0;',
     'let playbackGate = 0;',
     'let holdSpeedActive = false;',

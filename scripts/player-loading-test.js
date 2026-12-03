@@ -88,6 +88,7 @@ class StubWebview extends StubElement {
 
   send(channel, message) {
     this.sent.push({ channel, command: message.cmd });
+    if (message.cmd === 'seek') this.seekTarget = message.value;
     return Promise.resolve();
   }
 
@@ -133,7 +134,10 @@ async function createApp(playbackCompatibility = true) {
     'app', 'layoutSelect', 'stage', 'urlInput', 'btnLoad', 'placeholder', 'placeholderHint',
     'loadActions', 'btnRetry', 'btnBrowser', 'videoTitle', 'partSelect', 'urlbar', 'btnLink',
     'btnPlay', 'btnMute', 'btnSpeed', 'btnMin', 'btnClose', 'btnSettings', 'progress', 'grip',
-    'calib', 'calibBox', 'calibOk', 'calibCancel', 'timeText', 'bar', 'knob', 'titlebar', 'toast'
+    'calib', 'calibBox', 'calibOk', 'calibCancel', 'timeText', 'bar', 'knob', 'titlebar', 'toast',
+    /* 魔改扩展的浮窗元素：app.js 初始化时会碰它们（比例锁定按钮、弹幕/字幕开关等），
+     * 缺了会抛 TypeError。这里补齐，测试只关心载入流程，其余给空壳即可。 */
+    'btnRatio', 'btnDanmaku', 'btnSubtitle', 'btnAlert', 'btnRadar', 'btnInfo'
   ];
   const elements = new Map(ids.map((id) => [id, new StubElement()]));
   const element = (id) => elements.get(id);
@@ -158,7 +162,11 @@ async function createApp(playbackCompatibility = true) {
     }
   });
   const window = new StubTarget();
+  const positions = [];
+  let floatCommand;
   window.api = {
+    libraryPosition: (position) => positions.push({ ...position }),
+    libraryPlayerReady: async () => null,
     boot: async () => ({
       playbackCompatibility,
       settings: { bearing: { enabled: false, activeLayoutId: 'default', layouts: [{ id: 'default', name: 'Default' }] } }
@@ -175,14 +183,44 @@ async function createApp(playbackCompatibility = true) {
     action: async (...args) => { actions.push(args); return true; },
     bearing() {},
     save: async () => {},
+    /* 魔改扩展的 IPC 通道：app.js 的 wireUi 会订阅它们，缺了会抛
+     * "xxx is not a function"。本测试只关心载入流程，全部给空实现。 */
+    onCompassText() {},
+    onTurn() {},
+    onBearing() {},
+    onAutoCenterResult() {},
+    onPlaceMode() {},
+    onAlertState() {},
+    onSubtitleState() {},
+    onDanmakuState() {},
+    onRadarState() {},
+    diag() {},
+    subtitle() {},
+    subtitleTime() {},
+    avoidHide() {},
+    subtitleAPI() {},
+    danmakuTime() {},
+    turnUpdate() {},
     onNotice() {},
     onPlaybackState() {},
     onLogin() {},
-    onFloatCmd() {},
+    onFloatCmd(callback) { floatCommand = callback; },
     onSettingsChanged() {},
     onWinState() {},
     onFloatState() {},
-    onHotkey() {}
+    onHotkey() {},
+    /* 魔改扩展其余通道（补齐到 app.js 实际用到的全集） */
+    autoCenterResult() {},
+    compassCue() {},
+    compassNone() {},
+    onResizePhase() {},
+    onSnapEdges() {},
+    onSubtitleApi() {},
+    part() {},
+    saveDump() {},
+    turn() {},
+    typing() {},
+    updateBearingLayout() {}
   };
   renderer.runInNewContext({
     document,
@@ -194,7 +232,8 @@ async function createApp(playbackCompatibility = true) {
   });
   await Promise.all(document.dispatch('DOMContentLoaded'));
   return {
-    element, message, clock, guests, actions, requests,
+    element, message, clock, guests, actions, requests, positions,
+    sendFloatCommand: (command) => floatCommand(command),
     attachedGuests: () => element('stage').children.filter((child) => child.tag === 'webview'),
     click: (id) => Promise.all(element(id).dispatch('click')),
     beginLoad(text) {
@@ -267,6 +306,31 @@ test('the canonical part opens directly and only ready media clears the loading 
   assert.equal(app.element('placeholder').classList.contains('hidden'), true);
 });
 
+test('清单续播先定位已保存的位置，再记录当前分 P 的进度', async () => {
+  const app = await createApp();
+  app.sendFloatCommand({ cmd: 'load', text: videoUrl(3), p: 3, resume: true });
+  assert.equal(app.requests[0].query.p, 3);
+  app.requests[0].resolve({ ...metadata(), resumeSeconds: 42 });
+  await new Promise(setImmediate);
+  const [guest] = app.guests;
+  guest.dispatch('dom-ready');
+  guest.reportState({ ...readyMedia, vid: videoId.toLowerCase(), p: 3, current: 0 });
+  assert.equal(guest.seekTarget, 42);
+  assert.deepEqual(app.positions, []);
+  guest.reportState({ ...readyMedia, vid: videoId.toLowerCase(), p: 3, current: 42 });
+  assert.deepEqual(app.positions, [{ id: videoId, p: 3, seconds: 42, duration: 120 }]);
+});
+
+test('B 站省略 P1 参数仍记录进度，其他视频的心跳不计入', async () => {
+  const app = await createApp();
+  const guest = await app.open(metadata(1));
+  guest.dispatch('dom-ready');
+  guest.reportState({ ...readyMedia, vid: 'bv1gj411x7h7', p: 0, current: 23 });
+  assert.deepEqual(app.positions, []);
+  guest.reportState({ ...readyMedia, vid: videoId.toLowerCase(), p: 0, current: 24 });
+  assert.deepEqual(app.positions, [{ id: videoId, p: 1, seconds: 24, duration: 120 }]);
+});
+
 for (const documentReady of [false, true]) {
   const stage = documentReady ? 'waiting for media' : 'waiting for the page';
   test(`the 22-second deadline reports a persistent failure while ${stage}`, async () => {
@@ -298,7 +362,10 @@ test('aborted navigations and subframe failures are ignored while a main-frame f
   app.clock.advance(22_000);
   expectFailure(app, /-105/);
   await app.click('btnBrowser');
-  assert.deepEqual(app.actions, [['open-video-browser', videoUrl(3)]]);
+  /* 魔改扩展：applyImmersionState 会额外发一条 'ratio-refit'（沉浸时 chrome 高度变了，
+   * 让主进程重新对齐 16:9）。这里只断言「浏览器打开」这条，其余 action 忽略。 */
+  assert.deepEqual(app.actions.filter(([name]) => name === 'open-video-browser'),
+    [['open-video-browser', videoUrl(3)]]);
 
   await app.click('btnRetry');
   const replacement = app.guests.at(-1);
@@ -435,18 +502,41 @@ test('superseded metadata cannot overwrite the newer part in main process settin
     assert.ok(match, `Missing main process function ${name}`);
     return match[0];
   });
-  const settings = {};
+  const settings = { watchLibrary: [] };
+  const { upsertVideo, partNumber, normalizedId, clearWatchHistory } = require('../src/watch-library');
+  upsertVideo(settings.watchLibrary, { id: videoId, saved: true });
   const handlers = new Map();
+  const listeners = new Map();
+  let clearResponse = 0;
+  let libraryNotices = 0;
   const pending = [];
   const broadcasts = [];
   let saves = 0;
   vm.runInNewContext(definitions.join('\n') + '\nregisterIpc();', {
     settings,
-    mediaOverlayPlayback: null,
-    ipcMain: { on() {}, handle: (channel, handler) => handlers.set(channel, handler) },
+    ipcMain: {
+      on: (channel, callback) => listeners.set(channel, callback),
+      handle: (channel, handler) => handlers.set(channel, handler)
+    },
+    consoleWin: {},
+    dialog: { showMessageBox: async () => ({ response: clearResponse }) },
+    updateSender: (event) => event.console === true,
+    libraryPlayerSender: (event) => event.player === true,
+    lastLibraryNotice: 0,
+    publishLibrary: () => { libraryNotices += 1; },
     fetchVideoInfo: () => new Promise((resolve) => pending.push(resolve)),
     persist: () => { saves += 1; },
-    broadcast: (channel, value) => broadcasts.push([channel, value.lastPart])
+    broadcast: (channel, value) => broadcasts.push([channel, value.lastPart]),
+    partNumber, upsertVideo, normalizedId, clearWatchHistory,
+    /* 魔改扩展的诊断模块：registerIpc 里会调 diag.log 写字幕/弹幕相关日志，
+     * 测试不关心输出，给空实现即可。 */
+    diag: { init() {}, log() {} },
+    /* bili:load 处理器里会调 switchPartData 清掉旧视频状态（换片/切 P 用）。
+     * 这是魔改版加的业务函数，本测试只验证「分 P 竞争」的竞态保护，
+     * 不需要它真的去重置各个窗口，给空实现。 */
+    switchPartData() {},
+    resetDanmakuWindow() {},
+    scheduleCidRetry() {}
   }, { filename: mainPath });
 
   const load = handlers.get('bili:load');
@@ -469,6 +559,23 @@ test('superseded metadata cannot overwrite the newer part in main process settin
   assert.equal(settings.lastTitle, 'Current video');
   assert.equal(saves, 1);
   assert.deepEqual(broadcasts, [['settings:changed', 3]]);
+  assert.equal(settings.watchLibrary[0].part, 3);
+  assert.equal(settings.watchLibrary[0].inHistory, true);
+  assert.equal(settings.watchLibrary[0].saved, true);
+  assert.equal(libraryNotices, 1, '打开清单视频后，无需等待播放心跳即可发布历史');
+
+  const position = listeners.get('library:position');
+  position({ player: true }, { id: videoId, p: 3, seconds: 32, duration: 120 });
+  const clear = handlers.get('library:clear-history');
+  assert.equal(await clear({ console: true }), false);
+  assert.equal(settings.watchLibrary[0].inHistory, true);
+  clearResponse = 1;
+  assert.equal(await clear({ console: true }), true);
+  assert.equal(settings.watchLibrary[0].inHistory, false);
+  assert.equal(settings.watchLibrary[0].saved, true);
+  position({ player: true }, { id: videoId, p: 3, seconds: 33, duration: 120 });
+  assert.equal(settings.watchLibrary[0].positions[3].seconds, 33);
+  assert.equal(settings.watchLibrary[0].inHistory, false, '正在播放的心跳不会把清空的历史重新加入');
 });
 
 test('late navigation, crash and playback events from a removed guest have no effect', async () => {

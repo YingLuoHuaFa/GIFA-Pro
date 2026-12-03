@@ -320,16 +320,12 @@ window.overlayApi.onBearing((payload) => {
   if (!payload) return;
 
   if (payload.clear || payload.clearAngle) {
-    Object.assign(tween.arrow, { target: null, shown: null });
-  }
-  if (payload.clear || payload.clearView) {
-    clearTimeout(viewExpireTimer);
-    Object.assign(tween.view, { target: null, shown: null, at: 0 });
-  }
-  if (payload.clear || payload.clearAngle || payload.clearView) {
-    if (tween.arrow.target === null && tween.view.target === null) {
-      cancelAnimationFrame(animationFrame);
-      animationFrame = 0;
+    cancelAnimationFrame(tween.arrow.raf);
+    Object.assign(tween.arrow, { target: null, shown: null, raf: 0 });
+    if (payload.clear) {
+      cancelAnimationFrame(tween.view.raf);
+      clearTimeout(viewExpireTimer);
+      Object.assign(tween.view, { target: null, shown: null, raf: 0, at: 0 });
     }
     draw();
   }

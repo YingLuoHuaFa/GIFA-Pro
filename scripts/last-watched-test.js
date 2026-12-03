@@ -266,7 +266,7 @@ check('resumeOnLaunch 变更不刷新观看时间',
 check('settings:save 只在 lastText/lastPart 时调 noteWatched',
   /patch\.lastText !== undefined \|\| patch\.lastPart !== undefined\) \{\s*noteWatched\(/.test(mainSrc), true);
 check('浮窗 init 恢复时 autoplay=true',
-  /loadVideo\(s\.lastText, p, true\)/.test(fs.readFileSync(ROOT + '/src/renderer/app.js', 'utf8')), true);
+  /loadVideo\(s\.lastText, p, true, true\)/.test(fs.readFileSync(ROOT + '/src/renderer/app.js', 'utf8')), true);
 
 check('index.html 有上次看到四元素',
   ['resumeBar', 'resumeInfo', 'btnResume', 'setResumeOnLaunch'].every((id) => htmlSrc.includes('id="' + id + '"')), true);

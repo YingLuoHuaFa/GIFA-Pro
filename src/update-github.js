@@ -5,11 +5,12 @@ const { createWriteStream } = require('node:fs');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { TextDecoder } = require('node:util');
-const { MANIFEST_NAME, MAX_MANIFEST_SIZE, MAX_ARTIFACT_SIZE, parseVersion } = require('./update-manifest');
+const { MANIFEST_NAME, MAX_MANIFEST_SIZE, MAX_ARTIFACT_SIZE, parseVersion, compareVersions } = require('./update-manifest');
 
-const REPO = 'FinalLawer/GIFA';
-const RELEASES_PAGE = `https://github.com/${REPO}/releases/latest`;
+const REPO = 'YingLuoHuaFa/GIFA';
+const RELEASES_PAGE = `https://github.com/${REPO}/releases`;
 const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
+const RELEASE_HISTORY_API = `https://api.github.com/repos/${REPO}/releases?per_page=30`;
 const ASSET_PREFIX = `https://github.com/${REPO}/releases/download/`;
 const ASSET_API_PREFIX = `https://api.github.com/repos/${REPO}/releases/assets/`;
 const ASSET_HOSTS = new Set(['release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com']);
@@ -33,7 +34,7 @@ async function get(fetchFn, original, signal, isAsset) {
     throw new Error('GitHub 返回了不受信任的更新地址');
   }
   for (let redirects = 0; redirects <= 4; redirects++) {
-    if (isAsset ? !allowedDownload(url, original) : url.href !== RELEASE_API) {
+    if (isAsset ? !allowedDownload(url, original) : url.href !== original) {
       throw new Error('GitHub 返回了不受信任的更新地址');
     }
     const response = await fetchFn(url.href, {
@@ -98,6 +99,25 @@ function matchArtifact(release, artifact) {
 
 function githubClient({ fetchFn = globalThis.fetch, infoTimeout = 15000, idleTimeout = 30000 } = {}) {
   return {
+    async history() {
+      const body = await get(fetchFn, RELEASE_HISTORY_API, AbortSignal.timeout(infoTimeout), false);
+      const listing = JSON.parse(utf8.decode(await readSmall(body, MAX_RELEASE_SIZE)));
+      if (!Array.isArray(listing)) throw new Error('GitHub 更新记录格式无效');
+      const releases = [];
+      for (const item of listing) {
+        if (item?.draft !== false || item.prerelease !== false ||
+            typeof item.tag_name !== 'string' || !item.tag_name.startsWith('v')) continue;
+        const version = item.tag_name.slice(1);
+        if (!parseVersion(version)) continue;
+        releases.push({
+          version,
+          title: typeof item.name === 'string' ? item.name.trim().slice(0, 150) : '',
+          notes: typeof item.body === 'string' ? item.body.trim().slice(0, 8000) : '',
+          publishedAt: typeof item.published_at === 'string' ? item.published_at : ''
+        });
+      }
+      return releases.sort((a, b) => compareVersions(b.version, a.version));
+    },
     async latest() {
       const body = await get(fetchFn, RELEASE_API, AbortSignal.timeout(infoTimeout), false);
       return parseRelease(JSON.parse(utf8.decode(await readSmall(body, MAX_RELEASE_SIZE))));
@@ -140,4 +160,4 @@ function githubClient({ fetchFn = globalThis.fetch, infoTimeout = 15000, idleTim
   };
 }
 
-module.exports = { RELEASE_API, RELEASES_PAGE, githubClient, matchArtifact };
+module.exports = { RELEASE_API, RELEASE_HISTORY_API, RELEASES_PAGE, githubClient, matchArtifact };

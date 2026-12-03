@@ -1,26 +1,11 @@
 'use strict';
 
-const { RMB_PART, RMB_SIDE_KEY } = require('./hotkey-config');
+const { RMB_PART, RMB_SIDE_KEY, DOUBLE_PREFIX } = require('./hotkey-config');
 
-/**
- * 系统级热键钩子（鼠标侧键及右键组合 + 单键 + 倍速动作）。
- *
- * 为什么不用 Electron 的 globalShortcut 处理这两类：
- *
- * 1. **鼠标侧键**：globalShortcut 只接受键盘加速器，官方不支持鼠标按键。
- * 2. **单键**（不带修饰键，如 J / Space / F9）：globalShortcut 能注册，但它在
- *    Windows 上是靠低级键盘钩子实现的，注册后会把按键**吞掉** —— 绑了 J 之后
- *    你在任何程序里都打不出 J。用户想绑单键，但不可能接受这个副作用。
- *
- * 所以这两类都走 libuiohook（WH_MOUSE_LL / WH_KEYBOARD_LL）：它是被动监听，
- * 事件照常继续传递给前台程序，游戏里的同名按键、浏览器里的侧键前进/后退都不受影响。
- * 代价是「不拦截」，因此单键仍然会在游戏里生效 —— 界面里已经写清楚了。
- *
- * 倍速动作也走钩子：长按动作需要配对释放，循环动作需要按物理按键去重。
- * 其余带修饰键的组合（Alt+Space 等）继续交给 globalShortcut。
- */
-
+// 通过系统钩子被动监听，键鼠事件照常传给前台程序。
 const MOUSE_ACC = /^Mouse([45])$/i;
+const DOUBLE_TAP_MS = 300;
+const HOLD_THRESHOLD_MS = 250;
 const HOOK_ACTIONS = new Set(['holdSpeed', 'cycleSpeed']);
 const MODIFIER_OF = {
   ctrl: 1, control: 1, commandorcontrol: 1, cmdorctrl: 1,
@@ -45,9 +30,15 @@ const KEY_ALIAS = {
   Down: 'ArrowDown',
   Esc: 'Escape',
   Return: 'Enter',
+  Plus: 'Equal',
   Scrolllock: 'ScrollLock',
   Capslock: 'CapsLock',
   Numlock: 'NumLock',
+  numadd: 'NumpadAdd',
+  numsub: 'NumpadSubtract',
+  nummult: 'NumpadMultiply',
+  numdiv: 'NumpadDivide',
+  numdec: 'NumpadDecimal',
   '-': 'Minus',
   '=': 'Equal',
   '[': 'BracketLeft',
@@ -71,6 +62,7 @@ let shouldIgnore = null;
 
 const bindings = new Map();
 const pressed = new Set();
+const pendingTaps = new Map();
 const blocked = new Set();
 let activeHold = null;
 
@@ -92,12 +84,8 @@ function load() {
   return available;
 }
 
-/** 该加速器是否归钩子管：倍速动作、右键组合或不带修饰键的单键（含侧键） */
-function isHookAccelerator(acc, action) {
-  if (typeof acc !== 'string') return false;
-  const accelerator = acc.trim();
-  if (!accelerator) return false;
-  return HOOK_ACTIONS.has(action) || RMB_PART.test(accelerator) || !accelerator.includes('+');
+function isHookAccelerator(acc) {
+  return typeof acc === 'string' && !!acc.trim();
 }
 
 /** 单键 → uiohook keycode；认不出来返回 0 */
@@ -105,7 +93,10 @@ function keycodeOf(acc) {
   const raw = String(acc || '').trim();
   if (!raw || !UiohookKey) return 0;
   const modifier = MODIFIER_OF[raw.toLowerCase()];
+  const numpad = /^num([0-9])$/i.exec(raw);
   const name = (Object.hasOwn(KEY_ALIAS, raw) && KEY_ALIAS[raw]) ||
+    (Object.hasOwn(KEY_ALIAS, raw.toLowerCase()) && KEY_ALIAS[raw.toLowerCase()]) ||
+    (numpad && `Numpad${numpad[1]}`) ||
     (Number.isInteger(modifier) && MODIFIER_KEYS[modifier][0]) || raw;
   const norm = name.length === 1 ? name.toUpperCase() : name;
   const code = UiohookKey[norm];
@@ -149,12 +140,13 @@ function bindingOf(accelerator, action) {
     return {
       action,
       token: `mouse:${mouse[1]}`,
-      modifiers: HOOK_ACTIONS.has(action) ? modifiers : 'any'
+      modifiers: modifiers || (HOOK_ACTIONS.has(action) ? 0 : 'any')
     };
   }
   const code = keycodeOf(key);
   if (!code) return null;
-  if (HOOK_ACTIONS.has(action)) modifiers |= modifierOfCode(code);
+  if (key === 'Plus') modifiers |= 4;
+  modifiers |= modifierOfCode(code);
   return { action, token: `key:${code}`, modifiers };
 }
 
@@ -169,12 +161,18 @@ function fire(action, token, phase) {
   }
 }
 
-function cancelHeld() {
+function finishHeld(released = false) {
   if (!activeHold) return false;
   const held = activeHold;
   activeHold = null;
-  fire(held.action, held.token, 'up');
+  if (held.timer) clearTimeout(held.timer);
+  if (held.started) fire(held.action, held.token, 'up');
+  else if (released && !(shouldIgnore && shouldIgnore())) held.tap();
   return true;
+}
+
+function cancelHeld() {
+  return finishHeld();
 }
 
 function bindingKey(token, modifiers, rmb) {
@@ -182,23 +180,78 @@ function bindingKey(token, modifiers, rmb) {
 }
 
 function lookupBinding(token, modifiers, rmb) {
-  return bindings.get(bindingKey(token, modifiers, rmb)) || bindings.get(bindingKey(token, 'any', rmb));
+  const exact = bindings.get(bindingKey(token, modifiers, rmb));
+  const fallback = bindings.get(bindingKey(token, 'any', rmb));
+  return modifiers === 0 && exact && fallback ? [...exact, ...fallback] : exact || fallback;
+}
+
+function cancelPending() {
+  for (const { timer } of pendingTaps.values()) clearTimeout(timer);
+  pendingTaps.clear();
+}
+
+function fireTaps(taps, token) {
+  for (const { action } of taps) {
+    if (shouldIgnore && shouldIgnore()) break;
+    fire(action, token);
+  }
 }
 
 function onDown(token, event, withRightButton = false) {
   if (blocked.has(token) || pressed.has(token)) return;
   pressed.add(token);
-  const modifiers = modifiersOf(event);
-  // 两种绑定共享同一个物理侧键。松开右键后，要松开侧键才能触发另一条绑定。
-  const binding = (withRightButton && lookupBinding(token, modifiers, true)) || lookupBinding(token, modifiers);
-  if (!binding || (shouldIgnore && shouldIgnore())) return;
-  if (binding.action === 'holdSpeed') {
-    if (activeHold) return;
-    activeHold = binding;
-    fire(binding.action, token, 'down');
-  } else {
-    fire(binding.action, token);
+  if (shouldIgnore && shouldIgnore()) return;
+
+  const modifiers = modifiersOf(event) | (event.keycode ? modifierOfCode(event.keycode) : 0);
+  const right = withRightButton && lookupBinding(token, modifiers, true);
+  const matches = right || lookupBinding(token, modifiers, false);
+  if (!matches) return;
+
+  const hold = matches.find(({ action }) => action === 'holdSpeed');
+  const single = matches.filter(({ action, double }) => action !== 'holdSpeed' && !double);
+  const double = matches.filter((binding) => binding.double);
+  const key = bindingKey(token, modifiers, !!right);
+  const tap = () => dispatchTaps(key, token, single, double);
+
+  if (hold && !activeHold) {
+    const held = { ...hold, tap, started: false };
+    activeHold = held;
+    const start = () => {
+      if (activeHold !== held || (shouldIgnore && shouldIgnore())) return;
+      held.started = true;
+      fire(held.action, token, 'down');
+    };
+    if (single.length || double.length) {
+      held.timer = setTimeout(start, HOLD_THRESHOLD_MS);
+      return;
+    }
+    start();
   }
+  tap();
+}
+
+function dispatchTaps(key, token, single, double) {
+  if (!double.length) {
+    fireTaps(single, token);
+    return;
+  }
+
+  const pending = pendingTaps.get(key);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingTaps.delete(key);
+    if (Date.now() - pending.started <= DOUBLE_TAP_MS) {
+      fireTaps(double, token);
+      return;
+    }
+    pending.finish();
+  }
+  const finish = () => fireTaps(single, token);
+  const timer = setTimeout(() => {
+    pendingTaps.delete(key);
+    finish();
+  }, DOUBLE_TAP_MS);
+  pendingTaps.set(key, { timer, started: Date.now(), finish });
 }
 
 function onMouseDown(event) {
@@ -216,7 +269,7 @@ function onMouseUp(event) {
   pressed.delete(token);
   blocked.delete(token);
   if (!activeHold) return;
-  if (activeHold.token === token || (activeHold.rmb && token === RIGHT_MOUSE_TOKEN)) cancelHeld();
+  if (activeHold.token === token || (activeHold.rmb && token === RIGHT_MOUSE_TOKEN)) finishHeld(true);
 }
 
 function onKeyUp(event) {
@@ -225,7 +278,7 @@ function onKeyUp(event) {
   blocked.delete(token);
   if (!activeHold) return;
   if (activeHold.token === token) {
-    cancelHeld();
+    finishHeld(true);
     return;
   }
   const modifier = modifierOfCode(event.keycode);
@@ -234,7 +287,7 @@ function onKeyUp(event) {
     const modifierToken = `key:${UiohookKey[name]}`;
     return pressed.has(modifierToken) || blocked.has(modifierToken);
   });
-  if (!stillPressed && !(modifiersOf(event) & modifier)) cancelHeld();
+  if (!stillPressed && !(modifiersOf(event) & modifier)) finishHeld(true);
 }
 
 const HOOK_LISTENERS = {
@@ -263,7 +316,7 @@ function start() {
     running = true;
     console.log(
       '[hook] 全局钩子已启动，已绑定：',
-      [...bindings.values()].map((binding) => `${binding.token}→${binding.action}`).join(' ') || '（无）'
+      [...bindings.values()].flat().map((binding) => `${binding.token}→${binding.action}`).join(' ') || '（无）'
     );
     return true;
   } catch (err) {
@@ -282,6 +335,7 @@ function start() {
 }
 
 function stop() {
+  cancelPending();
   cancelHeld();
   pressed.clear();
   blocked.clear();
@@ -323,7 +377,9 @@ function rearm() {
  *          needed=是否有钩子类绑定；ok=钩子启动是否成功；keys=认不出的键位
  */
 function apply(hotkeys, trigger, ignore) {
+  cancelPending();
   cancelHeld();
+  for (const token of pressed) blocked.add(token);
   pressed.clear();
   if (trigger) onTrigger = trigger;
   if (ignore) shouldIgnore = ignore;
@@ -334,16 +390,21 @@ function apply(hotkeys, trigger, ignore) {
   let needHook = false;
 
   for (const [action, acc] of Object.entries(hotkeys || {})) {
-    if (!isHookAccelerator(acc, action)) continue;
+    if (!isHookAccelerator(acc)) continue;
     needHook = true;
     if (!nativeAvailable) continue;
     const accelerator = acc.trim();
-    const binding = bindingOf(accelerator, action);
+    const double = DOUBLE_PREFIX.test(accelerator);
+    const binding = double && action === 'holdSpeed'
+      ? null
+      : bindingOf(accelerator.replace(DOUBLE_PREFIX, ''), action);
     if (!binding) {
       unknown.push(accelerator);
       continue;
     }
-    bindings.set(bindingKey(binding.token, binding.modifiers, binding.rmb), binding);
+    const key = bindingKey(binding.token, binding.modifiers, binding.rmb);
+    if (!bindings.has(key)) bindings.set(key, []);
+    bindings.get(key).push({ ...binding, double });
   }
 
   if (!needHook) {
@@ -366,6 +427,7 @@ function apply(hotkeys, trigger, ignore) {
 function describe(acc) {
   if (typeof acc !== 'string') return acc;
   const accelerator = acc.trim();
+  if (DOUBLE_PREFIX.test(accelerator)) return `双击 ${describe(accelerator.replace(DOUBLE_PREFIX, ''))}`;
   const combo = RMB_SIDE_KEY.exec(accelerator);
   const mouse = combo || MOUSE_ACC.exec(accelerator);
   if (!mouse) return acc;
@@ -376,4 +438,4 @@ function isRunning() {
   return running;
 }
 
-module.exports = { apply, isHookAccelerator, describe, isRunning, rearm, cancelHeld };
+module.exports = { apply, isHookAccelerator, describe, isRunning, rearm, cancelHeld, cancelPending };

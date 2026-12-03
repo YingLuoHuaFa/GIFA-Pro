@@ -76,7 +76,7 @@ function harness() {
     publishPlaybackSettings: () => actions.push(context.api.active()),
     sendPlayerAction: (action) => actions.push(action),
     showNotice() {},
-    hookHotkeys: { cancelHeld() {}, rearm() {} }
+    hookHotkeys: { cancelPending() {}, cancelHeld() {}, rearm() {} }
   });
   vm.runInContext(`
     let typingInField = false;

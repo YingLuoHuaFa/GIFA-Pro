@@ -1,5 +1,6 @@
 'use strict';
 
+const DOUBLE_PREFIX = /^Double:/i;
 const RMB_PART = /(?:^|\+)\s*RMB\s*(?:\+|$)/i;
 const RMB_SIDE_KEY = /^RMB\s*\+\s*Mouse([45])$/i;
 const MODIFIER_ORDER = ['Ctrl', 'Alt', 'Shift', 'Super'];
@@ -55,6 +56,13 @@ function normalizeAccelerator(value) {
   const accelerator = value.trim();
   if (!accelerator) return '';
 
+  if (DOUBLE_PREFIX.test(accelerator)) {
+    const key = accelerator.slice('Double:'.length).trim();
+    if (DOUBLE_PREFIX.test(key)) return '';
+    const normalized = normalizeAccelerator(key);
+    return normalized ? `Double:${normalized}` : '';
+  }
+
   if (RMB_PART.test(accelerator)) {
     const mouse = RMB_SIDE_KEY.exec(accelerator);
     return mouse ? `RMB+Mouse${mouse[1]}` : '';
@@ -92,61 +100,28 @@ function normalizeAccelerator(value) {
 }
 
 function mergeHotkeys(defaults, saved) {
-  const defaultEntries = Object.entries(defaults || {});
-  const knownActions = new Set(defaultEntries.map(([action]) => action));
-  const merged = new Map();
-  for (const [action, accelerator] of Object.entries(saved || {})) {
-    if (!knownActions.has(action) || typeof accelerator !== 'string') continue;
-    merged.set(action, normalizeAccelerator(accelerator));
-  }
-  const occupied = new Set([...merged.values()].filter(Boolean));
-  for (const [action, accelerator] of defaultEntries) {
-    if (merged.has(action)) continue;
-    const normalized = normalizeAccelerator(accelerator);
-    const available = normalized && !occupied.has(normalized) ? normalized : '';
-    merged.set(action, available);
-    if (available) occupied.add(available);
-  }
-  return Object.fromEntries(defaultEntries.map(([action]) => [action, merged.get(action)]));
+  return Object.fromEntries(Object.entries(defaults || {}).map(([action, accelerator]) => {
+    const value = Object.hasOwn(saved || {}, action) && typeof saved[action] === 'string'
+      ? saved[action]
+      : accelerator;
+    return [action, normalizeAccelerator(value)];
+  }));
 }
 
 function prepareHotkeyUpdate(previous, patch) {
-  const entries = Object.entries(previous || {});
-  const normalizedPrevious = Object.fromEntries(entries.map(([action, accelerator]) =>
+  const hotkeys = Object.fromEntries(Object.entries(previous || {}).map(([action, accelerator]) =>
     [action, normalizeAccelerator(accelerator)]));
-  const requests = Object.fromEntries(Object.entries(patch || {}).flatMap(([action, accelerator]) => {
-    if (!Object.hasOwn(normalizedPrevious, action)) return [];
+  const rejected = [];
+  for (const [action, accelerator] of Object.entries(patch || {})) {
+    if (!Object.hasOwn(hotkeys, action)) continue;
     const normalized = normalizeAccelerator(accelerator);
-    return normalized ? [[action, normalized]] : [];
-  }));
-  const requestedActions = Object.keys(requests);
-  const hotkeys = { ...normalizedPrevious, ...requests };
-  const swappedActions = new Set();
-
-  for (const action of requestedActions) {
-    if (requests[action] === normalizedPrevious[action]) continue;
-    for (const [occupiedAction, occupiedAccelerator] of Object.entries(normalizedPrevious)) {
-      if (occupiedAction === action || occupiedAccelerator !== requests[action] ||
-        Object.hasOwn(requests, occupiedAction)) continue;
-      hotkeys[occupiedAction] = normalizedPrevious[action];
-      swappedActions.add(occupiedAction);
+    if (!normalized || (action === 'holdSpeed' && DOUBLE_PREFIX.test(normalized))) {
+      rejected.push(action);
+      continue;
     }
+    hotkeys[action] = normalized;
   }
-
-  const affectedActions = new Set([...requestedActions, ...swappedActions]);
-  const occupants = new Map();
-  for (const [action, accelerator] of Object.entries(hotkeys)) {
-    if (!accelerator) continue;
-    const occupiedActions = occupants.get(accelerator) || [];
-    occupiedActions.push(action);
-    occupants.set(accelerator, occupiedActions);
-  }
-  const conflict = [...occupants.values()].some((actions) =>
-    actions.length > 1 && actions.some((action) => affectedActions.has(action)));
-  if (conflict) {
-    return { hotkeys: normalizedPrevious, rejected: requestedActions, swapped: [] };
-  }
-  return { hotkeys, rejected: [], swapped: [...swappedActions] };
+  return { hotkeys, rejected };
 }
 
-module.exports = { normalizeAccelerator, mergeHotkeys, prepareHotkeyUpdate, RMB_PART, RMB_SIDE_KEY };
+module.exports = { normalizeAccelerator, mergeHotkeys, prepareHotkeyUpdate, RMB_PART, RMB_SIDE_KEY, DOUBLE_PREFIX };

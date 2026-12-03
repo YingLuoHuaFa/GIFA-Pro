@@ -99,3 +99,23 @@ button.text-action:hover:not(:disabled), button.text-action:active:not(:disabled
   .map-panel { grid-template-columns: 1fr; }
   .map-diagram { justify-self: center; max-width: 235px; }
 }
+
+.watch-library .launch-form { flex-wrap: wrap; }
+.watch-library .launch-input { flex: 1 1 240px; }
+.watch-list { list-style: none; padding: 0; margin: 10px 0 0; }
+.watch-list:empty { margin: 0; }
+.watch-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  border-top: 1px solid var(--stroke);
+}
+.watch-list .watch-copy { flex: 1; min-width: 0; }
+.watch-list .watch-title { display: block; overflow-wrap: anywhere; }
+.watch-list .watch-progress { color: var(--dim); font-size: 12px; }
+.watch-history { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--stroke); }
+.watch-history summary { cursor: pointer; }
+.watch-history summary span { margin-left: 5px; color: var(--dim); }
+.watch-history-actions { display: flex; justify-content: flex-end; }
+.watch-history-actions button:not([hidden]) { margin-top: 8px; }

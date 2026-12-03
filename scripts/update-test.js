@@ -11,7 +11,7 @@ const { pathToFileURL } = require('node:url');
 const { createHash, generateKeyPairSync } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { compareVersions, parseVersion, artifactName, keyParts, fromKeyParts, verifyManifest, MANIFEST_NAME, KEY_NAME, HELPER_NAME } = require('../src/update-manifest');
-const { githubClient, RELEASE_API, matchArtifact } = require('../src/update-github');
+const { githubClient, RELEASE_API, RELEASE_HISTORY_API, matchArtifact } = require('../src/update-github');
 const { resolveUpdater, createUpdateController, installExitHook } = require('../src/update-controller');
 const { signedManifest } = require('./sign-update');
 
@@ -20,9 +20,9 @@ const current = '0.2.7';
 const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const wrong = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const artifactData = { installed: Buffer.from('setup bytes'), portable: Buffer.from('zip bytes') };
-const assetsBase = `https://github.com/FinalLawer/GIFA/releases/download/v${target}/`;
+const assetsBase = `https://github.com/YingLuoHuaFa/GIFA/releases/download/v${target}/`;
 const cdnBase = 'https://release-assets.githubusercontent.com/';
-const assetsApi = 'https://api.github.com/repos/FinalLawer/GIFA/releases/assets/';
+const assetsApi = 'https://api.github.com/repos/YingLuoHuaFa/GIFA/releases/assets/';
 const assets = Object.fromEntries(Object.entries(artifactData).map(([mode, data]) => [mode, {
   name: artifactName(mode, target), size: data.length, sha256: createHash('sha256').update(data).digest('hex')
 }]));
@@ -241,4 +241,26 @@ test('下载后版本撤回和更新器准备失败都不启动安装', async co
     assert.equal(fixture.result().quitCalls, 0);
     assert.deepEqual(await fs.readdir(fixture.tempDir), []);
   }
+});
+
+
+test('更新历史仅查询本 Fork，过滤草稿与预发布，并按版本排序', async () => {
+  const calls = [];
+  const item = (tag, extras = {}) => ({ tag_name: tag, draft: false, prerelease: false,
+    name: tag, body: '<script>原样显示</script>', published_at: '2026-12-03T00:00:00Z', ...extras });
+  const client = githubClient({ async fetchFn(url, options) {
+    calls.push(url);
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'manual');
+    return Response.json([
+      item('v0.9.0'), item('v0.11.0'), item('v2.0.0', { draft: true }),
+      item('v3.0.0', { prerelease: true }), item('not-a-version')
+    ]);
+  } });
+  const history = await client.history();
+  assert.equal(RELEASE_HISTORY_API, 'https://api.github.com/repos/YingLuoHuaFa/GIFA/releases?per_page=30');
+  assert.deepEqual(calls, [RELEASE_HISTORY_API]);
+  assert.deepEqual(history.map(({ version }) => version), ['0.11.0', '0.9.0']);
+  assert.equal(history[0].notes, '<script>原样显示</script>');
+  assert.deepEqual(await githubClient({ fetchFn: async () => Response.json([]) }).history(), []);
 });

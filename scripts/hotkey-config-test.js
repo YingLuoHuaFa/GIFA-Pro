@@ -84,159 +84,33 @@ check('老设置的单独修饰键保留规范名', () => {
   assert.equal(normalizeAccelerator('cmd'), 'Super');
 });
 
-check('只归一化别名和顺序时不会触发互换', () => {
-  const result = prepareHotkeyUpdate({ first: 'Alt+Control+j', second: 'k' }, { first: 'ctrl+alt+J' });
-  assert.deepEqual(result, {
-    hotkeys: { first: 'Ctrl+Alt+J', second: 'K' }, rejected: [], swapped: []
+check('重复绑定保留所有动作并规范化组合键', () => {
+  const previous = Object.freeze({ first: 'J', second: 'Control+k', third: 'L' });
+  assert.deepEqual(prepareHotkeyUpdate(previous, { first: 'Ctrl+K', third: 'ctrl+k' }), {
+    hotkeys: { first: 'Ctrl+K', second: 'Ctrl+K', third: 'Ctrl+K' }, rejected: []
   });
+  assert.deepEqual(mergeHotkeys({ first: 'J', second: 'Ctrl+K', third: 'L' }, { first: 'control+k', third: '' }),
+    { first: 'Ctrl+K', second: 'Ctrl+K', third: '' });
 });
 
-check('使用已占用组合时与原绑定交换，别名代表同一物理组合', () => {
-  const result = prepareHotkeyUpdate({ first: 'j', second: 'Control+k', third: 'l' }, { first: 'ctrl+K' });
-  assert.deepEqual(result, {
-    hotkeys: { first: 'Ctrl+K', second: 'J', third: 'L' }, rejected: [], swapped: ['second']
-  });
+check('双击绑定支持组合键、侧键和旧设置；长按动作拒绝双击', () => {
+  assert.equal(normalizeAccelerator('double: alt + control + j'), 'Double:Ctrl+Alt+J');
+  assert.equal(normalizeAccelerator('Double:RMB + mouse5'), 'Double:RMB+Mouse5');
+  assert.equal(normalizeAccelerator('Double:Double:J'), '');
+  assert.equal(normalizeAccelerator('Double:'), '');
+  assert.deepEqual(mergeHotkeys({ first: 'J', second: 'J' }, { first: 'double:j' }),
+    { first: 'Double:J', second: 'J' });
+  assert.deepEqual(prepareHotkeyUpdate({ holdSpeed: 'F8', togglePlay: 'Space' }, {
+    holdSpeed: 'Double:F9', togglePlay: 'Double:space', unknown: 'J'
+  }), { hotkeys: { holdSpeed: 'F8', togglePlay: 'Double:Space' }, rejected: ['holdSpeed'] });
 });
 
-check('重排后的物理组合也会互换', () => {
-  assert.deepEqual(prepareHotkeyUpdate({ first: 'l', second: 'Alt+Control+j' }, { first: 'Ctrl+Alt+J' }), {
-    hotkeys: { first: 'Ctrl+Alt+J', second: 'L' }, rejected: [], swapped: ['second']
-  });
-
-  assert.deepEqual(prepareHotkeyUpdate({ first: 'Escape', second: 'mOuSe4' }, { first: 'mouse4' }), {
-    hotkeys: { first: 'Mouse4', second: 'Esc' }, rejected: [], swapped: ['second']
-  });
-});
-
-check('带右键和裸侧键各自占用，大小写等价的右键组合仍可互换', () => {
-  const previous = { first: 'Mouse4', second: 'rmb+mouse4', third: 'J' };
-  assert.deepEqual(prepareHotkeyUpdate(previous, { third: ' RMB + MOUSE4 ' }), {
-    hotkeys: { first: 'Mouse4', second: 'J', third: 'RMB+Mouse4' }, rejected: [], swapped: ['second']
-  });
-  assert.deepEqual(prepareHotkeyUpdate(previous, { first: 'RMB+Ctrl+Mouse5' }), {
-    hotkeys: { first: 'Mouse4', second: 'RMB+Mouse4', third: 'J' }, rejected: [], swapped: []
-  });
-  assert.deepEqual(mergeHotkeys({ first: 'Mouse4', second: 'RMB+Mouse4', third: 'RMB+Mouse5' }, {
-    third: 'rmb + mouse4'
-  }), { first: 'Mouse4', second: '', third: 'RMB+Mouse4' });
-});
-
-check('双向显式互换均成功，不列为隐式互换且不依赖请求顺序', () => {
-  const previous = { first: 'Control+j', second: 'Alt+k' };
-  const expected = { hotkeys: { first: 'Alt+K', second: 'Ctrl+J' }, rejected: [], swapped: [] };
-  assert.deepEqual(prepareHotkeyUpdate(previous, { first: 'Alt+K', second: 'Ctrl+J' }), expected);
-  assert.deepEqual(prepareHotkeyUpdate(previous, { second: 'Control+j', first: 'Alt+k' }), expected);
-});
-
-check('批量显式请求不可被隐式互换覆盖', () => {
-  const previous = { first: 'J', second: 'K', third: 'L' };
-  assert.deepEqual(prepareHotkeyUpdate(previous, { first: 'K', second: 'M' }), {
-    hotkeys: { first: 'K', second: 'M', third: 'L' }, rejected: [], swapped: []
-  });
-  assert.deepEqual(prepareHotkeyUpdate(previous, { second: 'M', first: 'K' }), {
-    hotkeys: { first: 'K', second: 'M', third: 'L' }, rejected: [], swapped: []
-  });
-});
-
-check('批量重复组合整体回滚所有有效请求并清空 swapped', () => {
-  const previous = { first: 'j', second: 'k', third: 'l', fourth: 'm' };
-  assert.deepEqual(prepareHotkeyUpdate(previous, {
-    first: 'Control+n', second: 'ctrl+N', third: 'M'
-  }), {
-    hotkeys: { first: 'J', second: 'K', third: 'L', fourth: 'M' },
-    rejected: ['first', 'second', 'third'], swapped: []
-  });
-});
-
-check('显式请求参与的原绑定交换若最终仍冲突，原子回滚', () => {
-  const previous = { first: 'j', second: 'k', third: 'l' };
-  assert.deepEqual(prepareHotkeyUpdate(previous, { first: 'K', second: 'L' }), {
-    hotkeys: { first: 'J', second: 'K', third: 'L' }, rejected: ['first', 'second'], swapped: []
-  });
-  assert.deepEqual(prepareHotkeyUpdate(previous, { first: 'K', second: 'K' }), {
-    hotkeys: { first: 'J', second: 'K', third: 'L' }, rejected: ['first', 'second'], swapped: []
-  });
-});
-
-check('未涉及的旧重复不阻止其他动作修改，涉及则拒绝', () => {
-  const previous = { first: 'Control+j', second: 'Ctrl+J', third: 'K' };
-  assert.deepEqual(prepareHotkeyUpdate(previous, { third: 'L' }), {
-    hotkeys: { first: 'Ctrl+J', second: 'Ctrl+J', third: 'L' }, rejected: [], swapped: []
-  });
-  assert.deepEqual(prepareHotkeyUpdate(previous, { first: 'Ctrl+J' }), {
-    hotkeys: { first: 'Ctrl+J', second: 'Ctrl+J', third: 'K' }, rejected: ['first'], swapped: []
-  });
-});
-
-check('只处理 previous 自有动作及规范化有效的非空字符串', () => {
-  const previous = Object.assign(Object.create({ inherited: 'Z' }), { first: 'j', second: 'k' });
-  assert.deepEqual(prepareHotkeyUpdate(previous, {
-    first: 7, second: 'Control+Ctrl+K', unknown: 'N', inherited: 'M'
-  }), { hotkeys: { first: 'J', second: 'K' }, rejected: [], swapped: [] });
-  assert.deepEqual(prepareHotkeyUpdate(previous, { first: '', second: ' ' }), {
-    hotkeys: { first: 'J', second: 'K' }, rejected: [], swapped: []
-  });
-  assert.deepEqual(prepareHotkeyUpdate(undefined, { first: 'J' }), { hotkeys: {}, rejected: [], swapped: [] });
-  assert.deepEqual(prepareHotkeyUpdate(previous), { hotkeys: { first: 'J', second: 'K' }, rejected: [], swapped: [] });
-});
-
-check('成功和回滚均不污染冻结输入，也不共享返回映射', () => {
-  const previous = Object.freeze({ first: 'j', second: 'Control+k' });
-  const successPatch = Object.freeze({ first: 'Ctrl+K' });
-  const rejectedPatch = Object.freeze({ first: 'n', second: 'N' });
-  const success = prepareHotkeyUpdate(previous, successPatch);
-  const rejected = prepareHotkeyUpdate(previous, rejectedPatch);
-  success.hotkeys.first = 'Changed';
-  rejected.hotkeys.first = 'Changed';
-  assert.deepEqual(previous, { first: 'j', second: 'Control+k' });
-  assert.deepEqual(successPatch, { first: 'Ctrl+K' });
-  assert.deepEqual(rejectedPatch, { first: 'n', second: 'N' });
-});
-
-check('迁移先处理全部旧绑定，新增默认键不能抢先占用原有动作', () => {
-  const defaults = { cycleSpeed: 'Ctrl+Alt+J', togglePlay: 'Space', holdSpeed: 'F8' };
-  assert.deepEqual(mergeHotkeys(defaults, { togglePlay: 'Alt+Control+j' }), {
-    cycleSpeed: '', togglePlay: 'Ctrl+Alt+J', holdSpeed: 'F8'
-  });
-  assert.deepEqual(mergeHotkeys({ holdSpeed: 'Mouse4', seekBack: 'Alt+Left' }, { seekBack: 'mOUSE4' }), {
-    holdSpeed: '', seekBack: 'Mouse4'
-  });
-});
-
-check('迁移保留显式空绑定，不用默认值悄悄恢复', () => {
-  assert.deepEqual(mergeHotkeys({ togglePlay: 'Space', holdSpeed: 'F8', cycleSpeed: 'F9' }, {
-    togglePlay: '', holdSpeed: '   '
-  }), { togglePlay: '', holdSpeed: '', cycleSpeed: 'F9' });
-});
-
-check('迁移保留已保存动作间的历史重复，只禁止新增默认键加入冲突', () => {
-  assert.deepEqual(mergeHotkeys({ first: 'J', second: 'K', added: 'Ctrl+J' }, {
-    first: 'Control+j', second: 'Ctrl+J'
-  }), { first: 'Ctrl+J', second: 'Ctrl+J', added: '' });
-});
-
-check('迁移不接未知或继承动作，未知绑定也不能占用新增默认键', () => {
-  const defaults = Object.assign(Object.create({ inheritedDefault: 'Z' }), { first: 'j', added: 'F8' });
-  const saved = Object.assign(Object.create({ first: 'K' }), { unknown: 'F8' });
-  assert.deepEqual(mergeHotkeys(defaults, saved), { first: 'J', added: 'F8' });
-});
-
-check('迁移规范化默认键和保存键，非字符串保存值回退默认', () => {
-  assert.deepEqual(mergeHotkeys({ first: 'control+j', second: 'Alt+ArrowLeft', third: 'Option+k' }, {
-    first: null, second: 'return', third: 'Ctrl+Control+K'
-  }), { first: 'Ctrl+J', second: 'Enter', third: '' });
-  assert.deepEqual(mergeHotkeys({ first: 'Control+J', added: 'Ctrl+j' }), { first: 'Ctrl+J', added: '' });
-  assert.deepEqual(mergeHotkeys(undefined, { unknown: 'J' }), {});
-});
-
-check('迁移不修改冻结输入，输出是独立映射且重复迁移幂等', () => {
-  const defaults = Object.freeze({ added: 'Ctrl+J', first: 'K', second: 'F9' });
-  const saved = Object.freeze({ first: 'Control+j', second: '', unknown: 'F8' });
+check('旧配置保留显式空绑定，忽略继承和未知动作，无效类型回退默认', () => {
+  const defaults = Object.freeze({ first: 'control+j', second: 'Alt+ArrowLeft', third: 'F9' });
+  const saved = Object.assign(Object.create({ second: 'K' }), { first: null, third: '', unknown: 'F8' });
   const result = mergeHotkeys(defaults, saved);
+  assert.deepEqual(result, { first: 'Ctrl+J', second: 'Alt+Left', third: '' });
   assert.deepEqual(mergeHotkeys(defaults, result), result);
-  result.first = 'Changed';
-  assert.deepEqual(defaults, { added: 'Ctrl+J', first: 'K', second: 'F9' });
-  assert.deepEqual(saved, { first: 'Control+j', second: '', unknown: 'F8' });
 });
 
 function plain(value) {
@@ -292,49 +166,78 @@ function createMainHarness(previous, failuresFor = () => []) {
   };
 }
 
-check('真实 main：隐式互换的另一方注册失败，双方及本批其他请求一起回滚', () => {
-  const previous = Object.freeze({ togglePlay: 'Ctrl+J', seekBack: 'Alt+K', cycleSpeed: 'F9' });
-  const patch = Object.freeze({ togglePlay: 'Option+k', cycleSpeed: 'F10' });
-  const harness = createMainHarness(previous, (candidate) => candidate.seekBack === 'Ctrl+J'
-    ? [{ key: 'seekBack', accelerator: 'Ctrl+J', hook: false }] : []);
-  const result = harness.update(patch);
-  assert.deepEqual(harness.attempts, [
-    { togglePlay: 'Alt+K', seekBack: 'Ctrl+J', cycleSpeed: 'F10' },
-    previous
-  ]);
-  assert.deepEqual(result, {
-    hotkeys: previous, failed: [], rejected: ['togglePlay', 'cycleSpeed'], swapped: [], hookRunning: true
-  });
-  assert.deepEqual(harness.current(), previous);
-  assert.deepEqual(harness.persisted, [previous]);
-  assert.deepEqual(harness.broadcasts, [{ channel: 'settings:changed', payload: { hotkeys: previous } }]);
-  assert.deepEqual(patch, { togglePlay: 'Option+k', cycleSpeed: 'F10' });
-});
-
-check('真实 main：批量别名重复被拒绝，不注册冲突映射或发布半成品', () => {
-  const previous = { togglePlay: 'Control+j', seekBack: 'Alt+k', cycleSpeed: 'f9' };
-  const normalizedPrevious = { togglePlay: 'Ctrl+J', seekBack: 'Alt+K', cycleSpeed: 'F9' };
+check('真实 main：重复键位一次注册，完整保存和广播', () => {
+  const previous = { togglePlay: 'Ctrl+J', seekBack: 'Alt+K', cycleSpeed: 'F9' };
+  const candidate = { togglePlay: 'Alt+K', seekBack: 'Alt+K', cycleSpeed: 'Alt+K' };
   const harness = createMainHarness(previous);
-  const result = harness.update({ togglePlay: 'Alt+Ctrl+n', cycleSpeed: 'Control+Alt+N' });
-  assert.deepEqual(result, {
-    hotkeys: normalizedPrevious, failed: [], rejected: ['togglePlay', 'cycleSpeed'], swapped: [], hookRunning: true
-  });
-  assert.deepEqual(harness.attempts, [normalizedPrevious]);
-  assert.deepEqual(harness.persisted, [normalizedPrevious]);
-  assert.deepEqual(harness.broadcasts, [{ channel: 'settings:changed', payload: { hotkeys: normalizedPrevious } }]);
-});
-
-check('真实 main：成功互换一次注册并返回隐式动作，保存和广播完整候选', () => {
-  const previous = { togglePlay: 'Control+j', seekBack: 'Alt+k', cycleSpeed: 'f9' };
-  const candidate = { togglePlay: 'Alt+K', seekBack: 'Ctrl+J', cycleSpeed: 'F9' };
-  const harness = createMainHarness(previous);
-  assert.deepEqual(harness.update({ togglePlay: 'Option+k' }), {
-    hotkeys: candidate, failed: [], rejected: [], swapped: ['seekBack'], hookRunning: true
+  assert.deepEqual(harness.update({ togglePlay: 'Option+k', cycleSpeed: 'Alt+K' }), {
+    hotkeys: candidate, failed: [], rejected: [], hookRunning: true
   });
   assert.deepEqual(harness.attempts, [candidate]);
-  assert.deepEqual(harness.current(), candidate);
   assert.deepEqual(harness.persisted, [candidate]);
   assert.deepEqual(harness.broadcasts, [{ channel: 'settings:changed', payload: { hotkeys: candidate } }]);
+});
+
+check('真实 main：不支持的键保留原配置', () => {
+  const previous = { togglePlay: 'Ctrl+J', seekBack: 'Alt+K' };
+  const candidate = { togglePlay: 'Double:Unknown', seekBack: 'Alt+K' };
+  const harness = createMainHarness(previous, (hotkeys) => hotkeys.togglePlay === candidate.togglePlay
+    ? [{ key: 'togglePlay', accelerator: candidate.togglePlay, unsupported: true }] : []);
+  assert.deepEqual(harness.update({ togglePlay: candidate.togglePlay }), {
+    hotkeys: previous, failed: [], rejected: ['togglePlay'], hookRunning: true
+  });
+  assert.deepEqual(harness.attempts, [candidate, previous]);
+  assert.deepEqual(harness.persisted, [previous]);
+});
+
+check('真实 main：无浮窗时动作无效，隐藏但未关闭时仍可触发', () => {
+  const actions = [];
+  const context = vm.createContext({
+    win: null, capturingHotkey: false, typingInField: false, loginWin: null, immersion: false,
+    settings: { clickThrough: false, opacity: 1 }, createWindow: () => actions.push('create'),
+    cyclePlaybackRate: () => actions.push('cycleSpeed'), setImmersion: () => actions.push('toggleImmersion'),
+    setPass: () => actions.push('togglePass'), setOpacity: () => actions.push('toggleOpacity'),
+    setHoldSpeed: (down) => { if (down) actions.push('holdSpeed'); }
+  });
+  const start = mainSource.indexOf('function sendPlayerAction(');
+  const end = mainSource.indexOf('function setPass(', start);
+  vm.runInContext(mainSource.slice(start, end), context);
+  const triggerAll = () => {
+    for (const key of ['togglePlay', 'cycleSpeed', 'toggleImmersion', 'togglePass', 'toggleOpacity', 'toggleVisible', 'holdSpeed']) {
+      context.handleHotkey(key, key === 'holdSpeed' ? 'down' : undefined);
+    }
+  };
+  triggerAll();
+  context.win = { isDestroyed: () => true };
+  triggerAll();
+  assert.deepEqual(actions, []);
+  context.applyPin = () => {};
+  context.win = {
+    isDestroyed: () => false, isMinimized: () => false, isVisible: () => false,
+    showInactive: () => actions.push('show'),
+    webContents: { send: (channel, action) => actions.push(action) }
+  };
+  triggerAll();
+  assert.deepEqual(actions, ['togglePlay', 'cycleSpeed', 'toggleImmersion', 'togglePass', 'toggleOpacity', 'show', 'holdSpeed']);
+});
+
+check('播放器内拦下已绑定的 Space，避免浏览器本地暂停抢先执行', () => {
+  const { DOUBLE_PREFIX } = require('../src/hotkey-config');
+  const context = vm.createContext({
+    hookHotkeys: { isRunning: () => true }, typingInField: false, capturingHotkey: false,
+    normalizeAccelerator, DOUBLE_PREFIX, settings: { hotkeys: { togglePlay: 'Space', holdSpeed: 'Space' } }
+  });
+  const start = mainSource.indexOf('function suppressPlayerHotkey(');
+  const end = mainSource.indexOf('function sendPlayerAction(', start);
+  vm.runInContext(mainSource.slice(start, end), context);
+  let prevented = 0;
+  const event = { preventDefault: () => { prevented += 1; } };
+  context.suppressPlayerHotkey(event, { type: 'keyDown', code: 'Space', key: ' ' });
+  context.suppressPlayerHotkey(event, { type: 'keyUp', code: 'Space', key: ' ' });
+  context.suppressPlayerHotkey(event, { type: 'keyDown', code: 'Space', key: ' ', alt: true });
+  context.typingInField = true;
+  context.suppressPlayerHotkey(event, { type: 'keyDown', code: 'Space', key: ' ' });
+  assert.equal(prevented, 2);
 });
 
 console.log('\n' + passed + ' PASS / 0 FAIL');

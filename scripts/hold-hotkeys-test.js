@@ -43,6 +43,7 @@ function createHarness(options = {}) {
   const native = new EventEmitter();
   const calls = [];
   const warnings = [];
+  const timers = new Map();
   const state = {
     ignore: false, ignoreCalls: 0, elapsed: 1000,
     startCalls: 0, stopCalls: 0, nativeRunning: false,
@@ -78,6 +79,12 @@ function createHarness(options = {}) {
       return options.nativeModule || { uIOhook: native, UiohookKey: keycodes };
     },
     Date: ClockDate,
+    setTimeout(callback, delay) {
+      const timer = Symbol('timer');
+      timers.set(timer, { callback, due: state.elapsed + delay });
+      return timer;
+    },
+    clearTimeout: (timer) => timers.delete(timer),
     console: { log() {}, warn: (...messages) => warnings.push(messages) }
   });
   vm.runInContext(hookSource, context, { filename: 'hook-hotkeys.js' });
@@ -105,14 +112,21 @@ function createHarness(options = {}) {
       });
     },
     stop: () => vm.runInContext('stop()', context),
-    advance(milliseconds) { state.elapsed += milliseconds; },
+    advance(milliseconds) {
+      state.elapsed += milliseconds;
+      for (const [timer, { due, callback }] of timers) {
+        if (due > state.elapsed) continue;
+        timers.delete(timer);
+        callback();
+      }
+    },
     listeners(count) {
       for (const event of eventNames) assert.equal(native.listenerCount(event), count, event);
     }
   };
 }
 
-check('动作路由：所有 holdSpeed/cycleSpeed 绑定走钩子，普通组合保留 globalShortcut', () => {
+check('动作路由：单键、组合键、侧键和倍速动作均走钩子', () => {
   const { api } = createHarness();
   for (const action of ['holdSpeed', 'cycleSpeed']) {
     for (const accelerator of ['J', 'Ctrl+J', 'Alt+J', 'Shift+J', 'Super+J', 'Ctrl+Alt+Shift+Super+J', 'Mouse4', 'Ctrl+Mouse5']) {
@@ -121,7 +135,7 @@ check('动作路由：所有 holdSpeed/cycleSpeed 绑定走钩子，普通组合
     assert.equal(api.isHookAccelerator('', action), false);
   }
   for (const accelerator of ['Ctrl+J', 'Alt+Space', 'Shift+F9', 'Super+J']) {
-    assert.equal(api.isHookAccelerator(accelerator, 'togglePlay'), false, accelerator);
+    assert.equal(api.isHookAccelerator(accelerator, 'togglePlay'), true, accelerator);
   }
   for (const accelerator of ['J', 'Space', 'Mouse4', 'mouse5', 'RMB+Mouse4', 'rmb + MOUSE5']) {
     assert.equal(api.isHookAccelerator(accelerator), true, accelerator);
@@ -277,7 +291,7 @@ for (const reason of ['打字', '录制热键', '登录窗口']) {
   });
 }
 
-check('重绑先给旧回调补 up，再启用新回调，并清理物理 pressed', () => {
+check('重绑先给旧回调补 up，等物理键松开后才允许再次触发', () => {
   const harness = createHarness();
   const nextCalls = [];
   harness.apply({ holdSpeed: 'J' });
@@ -285,6 +299,9 @@ check('重绑先给旧回调补 up，再启用新回调，并清理物理 presse
   harness.apply({ holdSpeed: 'J' }, (...args) => nextCalls.push(args));
   assert.deepEqual(harness.calls, [['holdSpeed', 'down'], ['holdSpeed', 'up']]);
   assert.deepEqual(nextCalls, []);
+  harness.key('keydown', 'J');
+  assert.deepEqual(nextCalls, []);
+  harness.key('keyup', 'J');
   harness.key('keydown', 'J');
   harness.key('keyup', 'J');
   assert.deepEqual(nextCalls, [['holdSpeed', 'down'], ['holdSpeed', 'up']]);
@@ -303,8 +320,8 @@ check('改绑到其他主键后，旧主键释放不能结束新 hold', () => {
   assert.deepEqual(harness.calls, [['holdSpeed', 'down'], ['holdSpeed', 'up'], ['holdSpeed', 'down'], ['holdSpeed', 'up']]);
 });
 
-check('映射清空、仅剩普通组合、全为未知绑定均取消 hold 并停止原生监听', () => {
-  for (const hotkeys of [{}, { togglePlay: 'Alt+Space' }, { holdSpeed: 'Unknown+J' }]) {
+check('映射清空或全为未知绑定时取消 hold 并停止原生监听', () => {
+  for (const hotkeys of [{}, { holdSpeed: 'Unknown+J' }]) {
     const harness = createHarness();
     harness.apply({ holdSpeed: 'J' });
     harness.key('keydown', 'J');
@@ -596,7 +613,7 @@ check('cycleSpeed 默认 Alt+S 被动监听：一次物理按下仅一个单参�
   harness.key('keyup', 'S', { altKey: true });
   harness.key('keydown', 'K', { ctrlKey: true });
   harness.key('keyup', 'K');
-  assert.deepEqual(harness.calls, [['cycleSpeed'], ['cycleSpeed']]);
+  assert.deepEqual(harness.calls, [['cycleSpeed'], ['cycleSpeed'], ['togglePlay']]);
 });
 
 check('cycleSpeed 全部 modifier 组合、普通单键与鼠标侧键均按物理去重', () => {
@@ -662,7 +679,7 @@ check('普通单键：超过 200ms 仍不连发，keyup 不受 ignore 阻挡，�
   harness.key('keyup', 'J');
   harness.key('keydown', 'K', { ctrlKey: true });
   harness.key('keyup', 'K');
-  assert.deepEqual(harness.calls, [['togglePlay'], ['togglePlay']]);
+  assert.deepEqual(harness.calls, [['togglePlay'], ['togglePlay'], ['seekFwd']]);
 });
 
 check('普通按键在带 modifier 时不触发，松 modifier 后主键连发也不补触发', () => {
@@ -751,13 +768,13 @@ check('同一主键的普通单键和 hold 组合可以同时映射', () => {
   assert.deepEqual(harness.calls, [['togglePlay'], ['holdSpeed', 'down'], ['holdSpeed', 'up']]);
 });
 
-check('原生模块不可用准确返回失败，不误报键位不支持；普通组合及空映射仍成功', () => {
+check('原生模块不可用准确返回失败，不误报键位不支持；普通组合也报失败，空映射成功', () => {
   const harness = createHarness({ unavailable: true });
   assert.deepEqual(harness.apply({ holdSpeed: 'Ctrl+J', togglePlay: 'K', seekFwd: 'Mouse4' }), { needed: true, ok: false, keys: [] });
   assert.deepEqual(harness.apply({ cycleSpeed: 'Alt+S' }), { needed: true, ok: false, keys: [] });
   assert.equal(harness.api.isRunning(), false);
   assert.equal(harness.api.rearm(), false);
-  assert.deepEqual(harness.apply({ togglePlay: 'Alt+Space' }), { needed: false, ok: true, keys: [] });
+  assert.deepEqual(harness.apply({ togglePlay: 'Alt+Space' }), { needed: true, ok: false, keys: [] });
   assert.deepEqual(harness.apply({}), { needed: false, ok: true, keys: [] });
   harness.listeners(0);
 });
@@ -804,6 +821,83 @@ check('触发回调和原生 stop 抛错仍清理 hold、pressed 和运行状态
   assert.equal(harness.api.isRunning(), false);
   harness.listeners(0);
   assert.equal(harness.warnings.length, 3);
+});
+
+check('同键短按触发多个单击，长按只加速且松开恢复', () => {
+  const harness = createHarness();
+  harness.apply({ togglePlay: 'Ctrl+J', seekFwd: 'Ctrl+J', holdSpeed: 'Ctrl+J' });
+  const down = () => harness.key('keydown', 'J', { ctrlKey: true });
+  const up = () => harness.key('keyup', 'J');
+  down();
+  harness.advance(249);
+  assert.deepEqual(harness.calls, []);
+  up();
+  assert.deepEqual(harness.calls, [['togglePlay'], ['seekFwd']]);
+  down();
+  harness.advance(250);
+  down();
+  up();
+  assert.deepEqual(harness.calls, [['togglePlay'], ['seekFwd'], ['holdSpeed', 'down'], ['holdSpeed', 'up']]);
+});
+
+check('同键鼠标短按、双击和长按各自派发，重挂中止未确认动作', () => {
+  const harness = createHarness();
+  harness.apply({ togglePlay: 'Mouse4', seekFwd: 'Double:Mouse4', holdSpeed: 'Mouse4' });
+  const down = () => harness.mouse('mousedown', 4);
+  const up = () => harness.mouse('mouseup', 4);
+  down(); up(); down(); up();
+  assert.deepEqual(harness.calls, [['seekFwd']]);
+  down();
+  harness.advance(250);
+  up();
+  assert.deepEqual(harness.calls, [['seekFwd'], ['holdSpeed', 'down'], ['holdSpeed', 'up']]);
+  down();
+  harness.api.rearm();
+  up();
+  harness.advance(600);
+  assert.equal(harness.calls.length, 3);
+});
+
+check('快速双击只触发双击动作，按键连发只计一次，超时回退单击', () => {
+  const harness = createHarness();
+  harness.apply({ togglePlay: 'J', seekFwd: 'Double:J', seekBack: 'Double:J' });
+  harness.key('keydown', 'J');
+  harness.advance(150);
+  harness.key('keydown', 'J');
+  assert.deepEqual(harness.calls, []);
+  harness.key('keyup', 'J');
+  harness.key('keydown', 'J');
+  harness.key('keyup', 'J');
+  harness.advance(400);
+  assert.deepEqual(harness.calls, [['seekFwd'], ['seekBack']]);
+  harness.key('keydown', 'J');
+  harness.key('keyup', 'J');
+  harness.advance(300);
+  assert.deepEqual(harness.calls, [['seekFwd'], ['seekBack'], ['togglePlay']]);
+});
+
+check('双击侧键支持右键组合，取消首击可防止新浮窗继承旧动作', () => {
+  const harness = createHarness();
+  harness.apply({ togglePlay: 'RMB+Mouse4', seekFwd: 'Double:RMB+Mouse4' });
+  const tap = () => {
+    harness.mouse('mousedown', 4);
+    harness.mouse('mouseup', 4);
+  };
+  harness.mouse('mousedown', 2);
+  tap();
+  harness.api.cancelPending();
+  tap();
+  harness.advance(300);
+  assert.deepEqual(harness.calls, [['togglePlay']]);
+  tap();
+  tap();
+  assert.deepEqual(harness.calls, [['togglePlay'], ['seekFwd']]);
+  harness.state.ignore = true;
+  tap();
+  harness.state.ignore = false;
+  tap();
+  harness.advance(300);
+  assert.deepEqual(harness.calls, [['togglePlay'], ['seekFwd'], ['togglePlay']]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
