@@ -16,7 +16,7 @@
 
 ## 下载与安装
 
-**最新版下载：** [本 Fork 的 GitHub Releases](https://github.com/YingLuoHuaFa/GIFA/releases/latest)
+**最新版下载：** [本 Fork 的 GitHub Releases](https://github.com/YingLuoHuaFa/GIFA-Pro/releases/latest)
 
 当前发布 **Windows x64 ZIP 绿色版**。解压整个 `GIFA/` 目录后运行 `GIFA.exe`。设置、清单、观看历史和浏览器配对保存在程序目录的 `data\` 中。旧绿色版升级时，可把原来的 `data\` 复制到新版目录。发行页包含校验文件，源码与发行标签对应。
 
@@ -28,6 +28,8 @@ Windows x64 包只包含简体中文与英语回退语言资源、对应架构�
 ## 检查更新
 
 点击启动器左下角的版本号，即可检查本 Fork 的正式发行版，并查看最近的历史更新内容。发现新版本后，可从窗口打开 GitHub Releases 下载。升级为手动下载、解压和迁移 `data\`。
+
+从 v0.3.0 升级时，请先从新地址下载一次绿色版，以恢复软件内的更新检查。
 
 [原项目的签名更新说明](HOT-UPDATE.md)供维护参考。
 

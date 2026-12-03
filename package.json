@@ -1,12 +1,12 @@
 {
   "name": "genshin-route-buddy",
   "productName": "原神跟跑助手",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "B站攻略视频悬浮窗：置顶于原神之上，自动读取视频里的角色朝向并在自己的小地图上标出",
   "main": "src/main.js",
   "author": "FinalLawer",
   "license": "GPL-3.0-only",
-  "homepage": "https://github.com/YingLuoHuaFa/GIFA",
+  "homepage": "https://github.com/YingLuoHuaFa/GIFA-Pro",
   "scripts": {
     "start": "node scripts/launch.js",
     "dist": "electron-builder --win",

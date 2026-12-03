@@ -7,7 +7,7 @@ const { pipeline } = require('node:stream/promises');
 const { TextDecoder } = require('node:util');
 const { MANIFEST_NAME, MAX_MANIFEST_SIZE, MAX_ARTIFACT_SIZE, parseVersion, compareVersions } = require('./update-manifest');
 
-const REPO = 'YingLuoHuaFa/GIFA';
+const REPO = 'YingLuoHuaFa/GIFA-Pro';
 const RELEASES_PAGE = `https://github.com/${REPO}/releases`;
 const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const RELEASE_HISTORY_API = `https://api.github.com/repos/${REPO}/releases?per_page=30`;

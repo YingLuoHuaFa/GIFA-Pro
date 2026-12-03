@@ -20,9 +20,9 @@ const current = '0.2.7';
 const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const wrong = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const artifactData = { installed: Buffer.from('setup bytes'), portable: Buffer.from('zip bytes') };
-const assetsBase = `https://github.com/YingLuoHuaFa/GIFA/releases/download/v${target}/`;
+const assetsBase = `https://github.com/YingLuoHuaFa/GIFA-Pro/releases/download/v${target}/`;
 const cdnBase = 'https://release-assets.githubusercontent.com/';
-const assetsApi = 'https://api.github.com/repos/YingLuoHuaFa/GIFA/releases/assets/';
+const assetsApi = 'https://api.github.com/repos/YingLuoHuaFa/GIFA-Pro/releases/assets/';
 const assets = Object.fromEntries(Object.entries(artifactData).map(([mode, data]) => [mode, {
   name: artifactName(mode, target), size: data.length, sha256: createHash('sha256').update(data).digest('hex')
 }]));
@@ -258,7 +258,7 @@ test('更新历史仅查询本 Fork，过滤草稿与预发布，并按版本排
     ]);
   } });
   const history = await client.history();
-  assert.equal(RELEASE_HISTORY_API, 'https://api.github.com/repos/YingLuoHuaFa/GIFA/releases?per_page=30');
+  assert.equal(RELEASE_HISTORY_API, 'https://api.github.com/repos/YingLuoHuaFa/GIFA-Pro/releases?per_page=30');
   assert.deepEqual(calls, [RELEASE_HISTORY_API]);
   assert.deepEqual(history.map(({ version }) => version), ['0.11.0', '0.9.0']);
   assert.equal(history[0].notes, '<script>原样显示</script>');

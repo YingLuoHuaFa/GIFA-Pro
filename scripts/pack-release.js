@@ -66,7 +66,7 @@ const GREEN_README = `原神跟跑助手 ${VERSION} · zip 绿色版
 许可与项目说明集中在 resources\\licenses\\：
 完整条款见 LICENSE-GIFA.txt，版权、历史授权和源码说明见 NOTICE-GIFA.txt。
 Electron、Chromium 与其他组件的许可也随附于资源目录中。
-源码与构建脚本：https://github.com/YingLuoHuaFa/GIFA（使用发行版对应的标签或提交）。
+源码与构建脚本：https://github.com/YingLuoHuaFa/GIFA-Pro（使用发行版对应的标签或提交）。
 
 【怎么运行】
 解压整个文件夹到任意可写目录（不要放在 C:\\Program Files 里），
