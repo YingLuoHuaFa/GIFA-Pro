@@ -4,9 +4,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   boot: () => ipcRenderer.invoke('app:boot'),
-  checkReleases: () => ipcRenderer.invoke('release:check'),
-  openReleases: () => ipcRenderer.invoke('release:open'),
-  libraryAdd: (text) => ipcRenderer.invoke('library:add', text),
+  libraryAdd: (text, categoryId) => ipcRenderer.invoke('library:add', text, categoryId),
+  libraryCategory: (command) => ipcRenderer.invoke('library:category', command),
   libraryRemove: (id) => ipcRenderer.invoke('library:remove', id),
   libraryClearHistory: () => ipcRenderer.invoke('library:clear-history'),
   libraryPlay: (id) => ipcRenderer.invoke('library:play', id),
@@ -25,6 +24,7 @@ contextBridge.exposeInMainWorld('api', {
   part: (payload) => ipcRenderer.invoke('bili:part', payload),
   nav: () => ipcRenderer.invoke('bili:nav'),
   updateStatus: () => ipcRenderer.invoke('update:status'),
+  updateAutoMode: (enabled) => ipcRenderer.invoke('update:auto-mode', enabled),
   updateCheck: () => ipcRenderer.invoke('update:check'),
   updateDownload: () => ipcRenderer.invoke('update:download'),
   updateCancel: () => ipcRenderer.invoke('update:cancel'),

@@ -889,11 +889,4 @@ button.small { flex: 0 0 auto; height: 28px; padding: 0 11px; font-size: 12px; }
 }
 .release-trigger.ver:hover, .release-trigger.ver[data-update="true"] { color: var(--accent-hi); }
 .release-trigger.ver[data-update="true"]::after { content: ' •'; }
-#releaseStatus { font-weight: 650; }
-#releaseDialog[data-phase="available"] #releaseStatus { color: var(--accent-hi); }
-#releaseDialog[data-phase="error"] #releaseStatus { color: var(--danger); }
-#releaseHistoryTitle { margin-bottom: 6px; font-size: 13px; }
-.release-history { max-height: min(45vh, 360px); overflow: auto; }
-.release-history details { padding: 8px 0; border-top: 1px solid var(--stroke-2); }
-.release-history summary { cursor: pointer; overflow-wrap: anywhere; }
-.release-history .update-notes-copy { margin-top: 6px; max-height: none; }
+.update-auto { display: flex; gap: 8px; align-items: center; }

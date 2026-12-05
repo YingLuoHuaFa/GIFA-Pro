@@ -9,7 +9,7 @@
     <title>原神跟跑助手 · 启动器</title>
     <link rel="stylesheet" href="console.css" />
     <link rel="stylesheet" href="home.css" />
-    <script src="release-window.js" defer></script>
+    <script src="update.js" defer></script>
   </head>
   <body>
     <!-- 纯 CSS 分页：radio 必须是 #shell 的前置兄弟，导航 label 通过 for 切换。
@@ -71,7 +71,7 @@
           </label>
         </nav>
 
-        <div class="nav-foot"><button class="ver release-trigger" id="ver" type="button" aria-label="检查更新与更新记录" aria-haspopup="dialog" title="检查更新与更新记录"></button></div>
+        <div class="nav-foot"><button class="ver release-trigger" id="btnUpdate" type="button" aria-label="检查更新" aria-haspopup="dialog" title="检查更新"><span id="ver"></span></button></div>
       </aside>
 
       <section class="workspace">
@@ -136,11 +136,27 @@
                     <svg class="ico" aria-hidden="true"><use href="#i-link"></use></svg>
                     <input id="libraryUrl" type="text" aria-label="添加攻略视频链接" placeholder="粘贴攻略视频链接、分享文案或 BV 号" autocomplete="off" spellcheck="false" maxlength="4096" />
                   </div>
+                  <select id="libraryAddCategory" class="sel" aria-label="添加到分类"></select>
                   <button id="libraryAdd" class="primary" type="submit">加入清单</button>
                   <button id="libraryPaste" class="small" type="button">粘贴添加</button>
                 </form>
                 <p id="libraryEmpty" class="formats">清单为空</p>
-                <ul id="libraryItems" class="watch-list"></ul>
+                <div class="watch-filter">
+                  <input id="librarySearch" type="text" aria-label="搜索跟跑清单" placeholder="搜索标题或 BV 号" />
+                  <button id="libraryNewCategory" class="small" type="button">新建分类</button>
+                </div>
+                <div id="libraryItems"></div>
+                <dialog class="update-dialog" id="libraryCategoryDialog" aria-labelledby="libraryCategoryTitle">
+                  <form id="libraryCategoryForm" class="update-dialog-body">
+                    <h3 id="libraryCategoryTitle">新建分类</h3>
+                    <input id="libraryCategoryName" type="text" maxlength="40" placeholder="分类名称" aria-label="分类名称" required autofocus />
+                    <p id="libraryCategoryError" role="status"></p>
+                    <div class="tool-row">
+                      <button id="libraryCategoryCancel" class="small ghost" type="button">取消</button>
+                      <button id="libraryCategorySave" class="small primary" type="submit">保存</button>
+                    </div>
+                  </form>
+                </dialog>
                 <details class="watch-history">
                   <summary>历史记录 <span id="libraryHistoryCount"></span></summary>
                   <div class="watch-history-actions">
@@ -310,27 +326,6 @@
                 </div>
 
                 <div class="setting setting-stack">
-                  <span class="setting-ico"><svg class="ico"><use href="#i-target"></use></svg></span>
-                  <span class="setting-text"><strong><label for="bearingLayout">视频小地图布局</label></strong><small>同一个博主通常只需框一次。播放时会为当前布局自动对准圆心。</small></span>
-                  <div class="layout-row">
-                    <select id="bearingLayout" class="sel"></select>
-                    <button id="btnLayoutDefault" class="small">下次启动用此布局</button>
-                  </div>
-                  <div class="layout-row">
-                    <button id="btnNewLayout" class="small">新增布局</button>
-                    <button id="btnPickRoi" class="small">调整范围</button>
-                    <button id="btnRenameLayout" class="small">重命名</button>
-                    <button id="btnDeleteLayout" class="ghost small danger">删除布局</button>
-                  </div>
-                  <form id="layoutNameForm" class="layout-row" hidden>
-                    <input id="layoutName" type="text" maxlength="40" spellcheck="false" aria-label="布局名称" placeholder="例如：某某 UP 主" required />
-                    <button id="btnSaveLayoutName" type="submit" class="small">去框选</button>
-                    <button id="btnCancelLayoutName" type="button" class="ghost small">取消</button>
-                  </form>
-                  <p id="layoutStatus" class="layout-row tip" aria-live="polite"></p>
-                </div>
-
-                <div class="setting setting-stack">
                   <span class="setting-ico"><svg class="ico"><use href="#i-pin"></use></svg></span>
                   <span class="setting-text"><strong>我的游戏小地图</strong><small>屏幕上的标记只需摆放一次，不随视频布局改变。</small></span>
                   <div class="steps">
@@ -351,12 +346,6 @@
                   <span class="health-line" id="healthReason">—</span>
                 </div>
 
-                <div class="tool-row">
-                  <span class="tool-label">排查</span>
-                  <button id="btnAutoCenter" class="small">重新对准圆心</button>
-                  <button id="btnDumpRoi" class="small">抓一帧核对</button>
-                  <button id="btnOpenDump" class="small">打开导出位置</button>
-                </div>
               </div>
             </section>
 
@@ -1022,24 +1011,38 @@
     </div>
 
 
-    <dialog id="releaseDialog" class="update-dialog" aria-labelledby="releaseTitle">
+    <dialog id="updateDialog" class="update-dialog" aria-labelledby="updateTitle">
       <header class="update-dialog-head">
-        <h2 id="releaseTitle">软件更新</h2>
-        <button id="releaseClose" class="small ghost" type="button" autofocus>关闭</button>
+        <h2 id="updateTitle">软件更新</h2>
+        <button id="btnUpdateClose" class="small ghost" type="button" autofocus>关闭</button>
       </header>
       <div class="update-dialog-body">
         <div class="update-status" role="status">
-          <p id="releaseStatus">尚未检查更新</p>
-          <p id="releaseVersions" class="update-message"></p>
+          <p id="updateStatus">尚未检查更新</p>
+          <p id="updateMessage" class="update-message"></p>
         </div>
-        <section aria-labelledby="releaseHistoryTitle">
-          <h3 id="releaseHistoryTitle">历史更新内容</h3>
-          <div id="releaseHistory" class="release-history"></div>
+        <dl class="update-facts">
+          <div><dt>当前版本</dt><dd id="updateCurrentVersion"></dd></div>
+          <div><dt>最新版本</dt><dd id="updateLatestVersion"></dd></div>
+          <div><dt>运行方式</dt><dd id="updateMode"></dd></div>
+          <div><dt>更新包大小</dt><dd id="updateSize"></dd></div>
+        </dl>
+        <label for="updateAutoCheck" class="update-auto">
+          <input type="checkbox" id="updateAutoCheck" disabled /> 启动时自动检测更新
+        </label>
+        <div id="updateTransfer" class="update-transfer" hidden>
+          <progress id="updateProgress" aria-label="更新下载进度"></progress>
+          <p id="updateProgressText" role="status"></p>
+        </div>
+        <section id="updateNotes" class="update-notes" aria-labelledby="updateNotesTitle">
+          <h3 id="updateNotesTitle">更新内容</h3>
+          <div id="updateNotesText" class="update-notes-copy"></div>
         </section>
+        <p id="updateHint" class="update-hint"></p>
       </div>
       <footer class="update-dialog-actions">
-        <button id="releaseOpen" class="ghost" type="button">打开 GitHub Releases</button>
-        <button id="releaseCheck" class="primary" type="button">检查更新</button>
+        <button id="btnUpdateReleases" class="ghost" type="button">打开 GitHub Releases</button>
+        <button id="btnUpdateAction" class="primary" type="button">检查更新</button>
       </footer>
     </dialog>
 

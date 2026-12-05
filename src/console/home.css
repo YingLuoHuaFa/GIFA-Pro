@@ -119,3 +119,11 @@ button.text-action:hover:not(:disabled), button.text-action:active:not(:disabled
 .watch-history summary span { margin-left: 5px; color: var(--dim); }
 .watch-history-actions { display: flex; justify-content: flex-end; }
 .watch-history-actions button:not([hidden]) { margin-top: 8px; }
+
+.watch-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.watch-filter input { flex: 1 1 170px; min-width: 0; }
+.watch-category { padding: 8px 0; border-bottom: 1px solid var(--stroke); }
+.watch-category summary { cursor: pointer; }
+.watch-list .watch-move, #libraryAddCategory { flex: 0 1 auto; max-width: 130px; min-width: 68px; }
+#libraryItems [hidden] { display: none; }
+@media (max-width: 900px) { .watch-list li { flex-wrap: wrap; } }

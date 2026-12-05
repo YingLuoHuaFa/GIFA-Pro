@@ -64,7 +64,7 @@ async function init() {
   pollHealth();
   setInterval(pollHealth, 1000);
 
-  $('ver').textContent = 'v' + (state.boot.version || '');
+  $('ver').textContent = 'v' + (state.boot.version || '').replace(/-dev$/, 'dev');
 
   // 滑块拖动时同步左侧的填充；程序改值（fillSettings）那条路在 fillSettings 里单独调
   document.addEventListener('input', (e) => {
@@ -85,7 +85,7 @@ async function init() {
   updateVideoMeta();
 
   wireVideo();
-  wireWatchLibrary(s.watchLibrary || []);
+  wireWatchLibrary({ items: s.watchLibrary || [], categories: s.libraryCategories || [] });
   wireSettings();
   wireBearing();
   wireHotkeys();
@@ -169,14 +169,40 @@ function wireWatchLibrary(initial) {
   const pasteButton = $('libraryPaste');
   const install = $('btnInstallBrowserScript');
   const clearHistory = $('libraryClearHistory');
-  window.api.onLibraryChanged(renderWatchLibrary);
-  renderWatchLibrary(initial);
+  let library = initial;
+  const search = $('librarySearch');
+  window.api.onLibraryChanged((next) => {
+    library = next;
+    renderWatchLibrary(library);
+  });
+  search.addEventListener('input', () => renderWatchLibrary(library));
+  $('libraryNewCategory').addEventListener('click', () => openLibraryCategoryDialog());
+  const dialog = $('libraryCategoryDialog');
+  $('libraryCategoryCancel').addEventListener('click', () => dialog.close());
+  $('libraryCategoryForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const save = $('libraryCategorySave');
+    save.disabled = true;
+    const id = dialog.dataset.categoryId;
+    try {
+      const ok = await window.api.libraryCategory({
+        action: id ? 'rename' : 'create', id, name: $('libraryCategoryName').value
+      });
+      if (ok) dialog.close();
+      else $('libraryCategoryError').textContent = '请输入有效且未使用的分类名称。';
+    } catch {
+      $('libraryCategoryError').textContent = '保存分类失败，请重试。';
+    } finally {
+      save.disabled = false;
+    }
+  });
+  renderWatchLibrary(library);
 
   async function add(text) {
     if (addButton.disabled) return;
     addButton.disabled = pasteButton.disabled = true;
     try {
-      const result = await window.api.libraryAdd(text);
+      const result = await window.api.libraryAdd(text, $('libraryAddCategory').value);
       if (!result.ok) {
         toast(result.message || '无法加入跟跑清单', true);
         return;
@@ -217,14 +243,104 @@ function wireWatchLibrary(initial) {
   });
 }
 
-function renderWatchLibrary(items) {
+function openLibraryCategoryDialog(group) {
+  const dialog = $('libraryCategoryDialog');
+  dialog.dataset.categoryId = group?.id || '';
+  $('libraryCategoryTitle').textContent = group ? '重命名分类' : '新建分类';
+  $('libraryCategoryName').value = group?.name || '';
+  $('libraryCategoryError').textContent = '';
+  dialog.showModal();
+}
+
+async function changeLibraryCategory(command) {
+  try {
+    if (await window.api.libraryCategory(command)) return true;
+  } catch { /* Report failure in the launcher. */ }
+  toast('无法更新分类，请重试', true);
+  return false;
+}
+
+function fillLibraryCategorySelect(select, categories, selection) {
+  const signature = JSON.stringify(categories.map(({ id, name }) => [id, name]));
+  if (select.dataset.options !== signature) {
+    select.replaceChildren(...categories.map(({ id, name }) => new Option(name, id)));
+    select.dataset.options = signature;
+  }
+  select.value = categories.some((group) => group.id === selection) ? selection : '';
+}
+
+function renderWatchLibrary({ items, categories }) {
   const saved = items.filter((item) => item.saved);
   const history = items.filter((item) => item.inHistory).sort((a, b) => b.watchedAt - a.watchedAt);
-  $('libraryEmpty').hidden = saved.length > 0;
+  const query = $('librarySearch').value.trim().toLowerCase();
+  const addTo = $('libraryAddCategory');
+  fillLibraryCategorySelect(addTo, categories, addTo.value);
+
+  const groups = new Map(categories.map((group) => [group.id, []]));
+  let matches = 0;
+  for (const item of saved) {
+    if (query && !item.title.toLowerCase().includes(query) && !item.id.toLowerCase().includes(query)) continue;
+    (groups.get(item.categoryId) || groups.get(''))?.push(item);
+    matches += 1;
+  }
+  const container = $('libraryItems');
+  const previous = new Map([...container.children].map((element) => [element.dataset.categoryId, element]));
+  for (const group of categories) {
+    const rows = groups.get(group.id).sort((a, b) => b.watchedAt - a.watchedAt);
+    let section = previous.get(group.id);
+    if (!section) {
+      section = document.createElement('details');
+      section.className = 'watch-category';
+      section.dataset.categoryId = group.id;
+      const title = document.createElement('summary');
+      const list = document.createElement('ul');
+      list.className = 'watch-list';
+      section.append(title);
+      if (group.id) {
+        const actions = document.createElement('div');
+        actions.className = 'watch-filter';
+        const rename = document.createElement('button');
+        rename.type = 'button';
+        rename.textContent = '重命名';
+        rename.addEventListener('click', () =>
+          openLibraryCategoryDialog({ id: group.id, name: section.dataset.name }));
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = '删除分类';
+        remove.addEventListener('click', () => {
+          if (window.confirm('删除该分类？视频将移到「未分类」。')) {
+            changeLibraryCategory({ action: 'remove', id: group.id });
+          }
+        });
+        actions.append(rename, remove);
+        section.append(actions);
+      }
+      section.append(list);
+      section.addEventListener('toggle', async () => {
+        const collapsed = !section.open;
+        if ($('librarySearch').value.trim() || String(collapsed) === section.dataset.collapsed) return;
+        section.dataset.collapsed = String(collapsed);
+        if (!await changeLibraryCategory({ action: 'collapse', id: group.id, collapsed })) {
+          section.dataset.collapsed = String(!collapsed);
+          section.open = collapsed;
+        }
+      });
+      container.append(section);
+    }
+    previous.delete(group.id);
+    section.dataset.name = group.name;
+    section.dataset.collapsed = String(group.collapsed);
+    section.open = !!query || !group.collapsed;
+    section.hidden = !!query && !rows.length;
+    section.querySelector('summary').textContent = `${group.name}（${rows.length}）`;
+    updateWatchRows(section.querySelector('.watch-list'), rows, false, categories);
+  }
+  for (const section of previous.values()) section.remove();
+  $('libraryEmpty').hidden = query ? matches > 0 : saved.length > 0;
+  $('libraryEmpty').textContent = query ? '没有符合条件的视频' : '清单为空';
   $('libraryHistoryEmpty').hidden = history.length > 0;
   $('libraryClearHistory').hidden = history.length === 0;
   $('libraryHistoryCount').textContent = history.length ? String(history.length) : '';
-  updateWatchRows($('libraryItems'), saved, false);
   updateWatchRows($('libraryHistory'), history, true);
 }
 
@@ -234,7 +350,7 @@ function watchClock(value) {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-function updateWatchRows(list, entries, history) {
+function updateWatchRows(list, entries, history, categories) {
   const previous = new Map([...list.children].map((row) => [row.dataset.id, row]));
   let cursor = list.firstElementChild;
   for (const item of entries) {
@@ -266,10 +382,23 @@ function updateWatchRows(list, entries, history) {
         remove.textContent = '移出';
         remove.setAttribute('aria-label', `移出清单：${item.title}`);
         remove.addEventListener('click', () => window.api.libraryRemove(item.id).catch(() => toast('无法移出清单', true)));
-        row.append(remove);
+        const category = document.createElement('select');
+        category.className = 'sel watch-move';
+        category.addEventListener('change', async () => {
+          if (!await changeLibraryCategory({ action: 'move', id: category.value, video: item.id })) {
+            category.value = category.dataset.current;
+          }
+        });
+        row.append(category, remove);
       }
     }
     row.querySelector('.watch-title').textContent = item.title;
+    if (!history) {
+      const category = row.querySelector('.watch-move');
+      category.setAttribute('aria-label', `移动分类：${item.title}`);
+      fillLibraryCategorySelect(category, categories, item.categoryId);
+      category.dataset.current = category.value;
+    }
     row.querySelector('button').textContent = item.watchedAt ? '继续观看' : '开始跟跑';
     const position = item.positions[item.part];
     row.querySelector('.watch-progress').textContent = [
@@ -1514,7 +1643,7 @@ function captureHotkey(kbd, key, double) {
   window.api.capturing(true);
 
   kbd.classList.add('capturing');
-  kbd.textContent = double ? '按一次要绑定的键…' : '按键位或右键＋侧键…';
+  kbd.textContent = double ? '按一次键位，Esc 清空' : '按键位或右键＋侧键，Esc 清空';
 
   const cleanup = () => {
     window.api.capturing(false);
@@ -1531,7 +1660,7 @@ function captureHotkey(kbd, key, double) {
     if (committing) return;
     committing = true;
     try {
-      await saveHotkey(key, double ? `Double:${acc}` : acc);
+      await saveHotkey(key, double && acc ? `Double:${acc}` : acc);
     } catch {
       renderHotkeys();
       toast('保存快捷键失败，请重试', true);
@@ -1549,8 +1678,7 @@ function captureHotkey(kbd, key, double) {
     e.stopPropagation();
 
     if (e.key === 'Escape') {
-      cleanup();
-      renderHotkeys();
+      await commit('');
       return;
     }
 

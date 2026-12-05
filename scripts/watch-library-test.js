@@ -80,3 +80,21 @@ test('浏览器桥接需要令牌，正确转交是否加入清单，安装脚�
   assert.equal((await send(token, { ...body, save: true })).status, 200);
   assert.deepEqual(calls, [body, { ...body, save: true }]);
 });
+
+test('分类可折叠、移动、重命名和删除，历史与播放进度保留', () => {
+  const { restoreLibraryCategories, editLibraryCategory } = require('../src/watch-library');
+  const categories = restoreLibraryCategories();
+  const list = [{ id: first, saved: true, watchedAt: 10, positions: { 1: { seconds: 42, duration: 90 } } }];
+  assert.equal(editLibraryCategory(categories, list, { action: 'create', name: '地图攻略' }), true);
+  assert.equal(editLibraryCategory(categories, list, { action: 'create', name: ' 地图攻略 ' }), false);
+  const { id } = categories[1];
+  assert.equal(editLibraryCategory(categories, list, { action: 'move', id, video: first }), true);
+  assert.equal(editLibraryCategory(categories, list, { action: 'rename', id, name: '宝箱' }), true);
+  assert.equal(editLibraryCategory(categories, list, { action: 'collapse', id, collapsed: true }), true);
+  assert.equal(restoreLibraryCategories(JSON.parse(JSON.stringify(categories)))[1].collapsed, true);
+  assert.equal(restoreLibrary(JSON.parse(JSON.stringify(list)))[0].categoryId, id);
+  assert.equal(editLibraryCategory(categories, list, { action: 'remove', id }), true);
+  assert.equal(list[0].categoryId, '');
+  assert.equal(list[0].positions[1].seconds, 42);
+  assert.equal(list[0].watchedAt, 10);
+});

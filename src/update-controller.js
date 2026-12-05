@@ -67,7 +67,7 @@ function createUpdateController({ version, updater, client, tempDir, confirmInst
     try {
       const release = await client.latest();
       if (compareVersions(release.version, version) <= 0) {
-        set({ phase: 'current', targetVersion: release.version, message: '当前已是最新正式版。' });
+        set({ phase: 'current', targetVersion: release.version, notes: release.notes, message: '当前已是最新正式版。' });
         return snapshot();
       }
       const details = { targetVersion: release.version, notes: release.notes };

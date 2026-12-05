@@ -45,7 +45,7 @@ function grab(src, name) {
 }
 
 /** 用 mock 窗口跑一次 createConsole，返回它的 closed 回调 */
-function harness({ withVideo = true, destroyThrows = false } = {}) {
+function harness({ withVideo = true, destroyThrows = false, tuckLauncher = false } = {}) {
   const calls = [];
   const events = {};
   const mkWindow = (kind) => {
@@ -66,10 +66,12 @@ function harness({ withVideo = true, destroyThrows = false } = {}) {
     isDestroyed: () => false,
     isMinimized: () => false,
     restore: () => {},
-    show: () => {},
+    show: () => { calls.push('show:launcher'); events.show?.(); },
+    hide: () => { calls.push('hide:launcher'); },
     focus: () => {}
   };
   const deps = {
+    tuckLauncher,
     win: withVideo ? mkWindow('video') : null,
     overlayWin: mkWindow('overlay'),
     loginWin: mkWindow('login'),
@@ -93,6 +95,9 @@ function harness({ withVideo = true, destroyThrows = false } = {}) {
     let loginWin = deps.loginWin;
     let discWin = deps.discWin;
     let quittingFromConsole = false;
+    let launcherHiddenForPlayback = null;
+    const settings = { tuckLauncherDuringPlayback: deps.tuckLauncher };
+    const tray = { isDestroyed: () => false };
     const screen = deps.screen;
     const consoleBounds = deps.consoleBounds;
     const BrowserWindow = deps.BrowserWindow;
@@ -103,9 +108,14 @@ function harness({ withVideo = true, destroyThrows = false } = {}) {
     const process = deps.process;
     const __dirname = deps.__dirname;
     ${grab(mainSrc, 'createConsole')}
+    ${grab(mainSrc, 'showConsoleWindow')}
+    ${grab(mainSrc, 'restoreLauncherAfterPlayback')}
     createConsole();
     return {
       closed: deps.events.closed,
+      show: showConsoleWindow,
+      closeToTray: () => deps.events.close({ preventDefault() {} }),
+      restoreAfterVideo: () => { if (launcherHiddenForPlayback) restoreLauncherAfterPlayback(); },
       consoleWinNull: () => consoleWin === null,
       quitting: () => quittingFromConsole
     };
@@ -162,6 +172,26 @@ console.log('\n--- 5. 界面文字删减 ---');
 {
   check('左下角提示已删', html.includes('关掉本窗口不影响浮窗'), false);
   check('加权平均那行已删', html.includes('任何加权平均'), false);
+}
+
+console.log('\n--- 浮窗设置往返与方位标定 ---');
+{
+  const h = harness({ tuckLauncher: true });
+  h.show(); // 从播放器设置打开启动器，清除上一次收起标记
+  h.closeToTray();
+  h.restoreAfterVideo();
+  check('关闭播放器后重新显示再次收进托盘的启动器',
+    h.calls.filter((action) => /:launcher$/.test(action)), ['show:launcher', 'hide:launcher', 'show:launcher']);
+
+  const disabled = harness({ tuckLauncher: false });
+  disabled.closeToTray();
+  disabled.restoreAfterVideo();
+  check('开关关闭时不强制显示启动器', disabled.calls.includes('show:launcher'), false);
+
+  for (const id of ['bearingLayout', 'btnLayoutDefault', 'btnNewLayout', 'btnPickRoi', 'btnRenameLayout',
+    'btnDeleteLayout', 'layoutNameForm', 'btnAutoCenter', 'btnDumpRoi', 'btnOpenDump']) {
+    check('唯一的布局控件 ' + id, html.split('id="' + id + '"').length - 1, 1);
+  }
 }
 
 console.log(`\n结果：${pass} PASS / ${fail} FAIL`);

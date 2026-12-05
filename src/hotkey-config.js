@@ -114,6 +114,10 @@ function prepareHotkeyUpdate(previous, patch) {
   const rejected = [];
   for (const [action, accelerator] of Object.entries(patch || {})) {
     if (!Object.hasOwn(hotkeys, action)) continue;
+    if (accelerator === '') {
+      hotkeys[action] = '';
+      continue;
+    }
     const normalized = normalizeAccelerator(accelerator);
     if (!normalized || (action === 'holdSpeed' && DOUBLE_PREFIX.test(normalized))) {
       rejected.push(action);

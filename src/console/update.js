@@ -9,7 +9,8 @@
   const releases = byId('btnUpdateReleases');
   const transfer = byId('updateTransfer');
   const progress = byId('updateProgress');
-  const notes = byId('updateNotes');
+  const auto = byId('updateAutoCheck');
+  let autoEnabled = false;
 
   const check = ['updateCheck', '检查更新'];
   const states = {
@@ -86,7 +87,8 @@
 
     trigger.dataset.phase = dialog.dataset.phase = phase;
     dialog.classList.toggle('has-request-error', !!requestError);
-    setText(byId('updateTriggerText'), state.trigger || '软件更新');
+    trigger.setAttribute('aria-label', state.trigger || '软件更新');
+    trigger.dataset.update = String(['available', 'ready'].includes(phase));
     setText(byId('updateStatus'), state.label);
     const message = typeof snapshot.message === 'string' ? snapshot.message : '';
     setText(byId('updateMessage'), [message, requestError].filter(Boolean).join('\n'));
@@ -113,8 +115,7 @@
     }
 
     const releaseNotes = typeof snapshot.notes === 'string' ? snapshot.notes : '';
-    notes.hidden = !releaseNotes.trim();
-    setText(byId('updateNotesText'), releaseNotes);
+    setText(byId('updateNotesText'), releaseNotes || (targetVersion ? '此版本未附更新说明。' : '检查更新后显示最新正式版的说明。'));
     releases.setAttribute('aria-disabled', String(!canInvoke('updateOpenReleases')));
     releases.classList.toggle('primary', manualOnly);
     releases.classList.toggle('ghost', !manualOnly);
@@ -156,6 +157,23 @@
       pending.delete(method);
       render();
     }
+  }
+
+  async function setAutoMode(value) {
+    auto.disabled = true;
+    try {
+      autoEnabled = await api.updateAutoMode(value);
+    } catch {
+      requestError = '无法读取或保存自动检测设置。';
+      render();
+    } finally {
+      auto.checked = autoEnabled;
+      auto.disabled = false;
+    }
+  }
+  if (typeof api?.updateAutoMode === 'function') {
+    auto.addEventListener('change', () => setAutoMode(auto.checked));
+    void setAutoMode();
   }
 
   trigger.addEventListener('click', () => {

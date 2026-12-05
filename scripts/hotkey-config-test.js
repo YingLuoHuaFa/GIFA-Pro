@@ -166,6 +166,14 @@ function createMainHarness(previous, failuresFor = () => []) {
   };
 }
 
+check('空白快捷键通过 IPC 清空并在重载后保留', () => {
+  const harness = createMainHarness({ togglePlay: 'Double:F9', holdSpeed: 'F8' });
+  const result = harness.update({ togglePlay: '', holdSpeed: '' });
+  assert.deepEqual(result.hotkeys, { togglePlay: '', holdSpeed: '' });
+  assert.deepEqual(result.rejected, []);
+  assert.deepEqual(mergeHotkeys({ togglePlay: 'F9', holdSpeed: 'F8' }, result.hotkeys), result.hotkeys);
+});
+
 check('真实 main：重复键位一次注册，完整保存和广播', () => {
   const previous = { togglePlay: 'Ctrl+J', seekBack: 'Alt+K', cycleSpeed: 'F9' };
   const candidate = { togglePlay: 'Alt+K', seekBack: 'Alt+K', cycleSpeed: 'Alt+K' };

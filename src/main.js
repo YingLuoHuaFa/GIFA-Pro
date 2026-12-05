@@ -27,11 +27,10 @@ const { execFile, execFileSync, spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { createUpdateController, installExitHook, resolveUpdater } = require('./update-controller');
 const { githubClient, RELEASES_PAGE } = require('./update-github');
-const { compareVersions, parseVersion } = require('./update-manifest');
 const hookHotkeys = require('./hook-hotkeys');
 const gamepad = require('./gamepad');
 const { mergeHotkeys, prepareHotkeyUpdate, normalizeAccelerator, DOUBLE_PREFIX } = require('./hotkey-config');
-const { identifyVideo, normalizedId, partNumber, videoLink, upsertVideo, restoreLibrary, clearWatchHistory } = require('./watch-library');
+const { identifyVideo, normalizedId, partNumber, videoLink, upsertVideo, restoreLibrary, clearWatchHistory, restoreLibraryCategories, editLibraryCategory } = require('./watch-library');
 const { startBrowserBridge } = require('./browser-bridge');
 const { randomBytes } = require('node:crypto');
 const { DEFAULT_GAMEPAD, GAMEPAD_ACTION_ALLOWLIST, L3_BUTTON_INDEX, mergeGamepadSettings, createChordState, stepChord, isHoldAction } = require('./gamepad-config');
@@ -508,9 +507,11 @@ const DEFAULT_SETTINGS = {
   lastPageCount: 0,
   lastWatchedAt: 0,
   watchLibrary: [],
+  libraryCategories: [],
   watchHistoryCleared: false,
   // 下次启动直接把浮窗起来继续播，不用每次重粘链接
   resumeOnLaunch: true,
+  autoCheckUpdates: false,
   hotkeys: { ...DEFAULT_HOTKEYS },
   // 字幕精灵：自动点开 B 站播放器字幕并把文本镜像到浮窗底部
   enableSubtitleSprite: false,
@@ -2908,10 +2909,17 @@ function createConsole() {
 
   // 关启动器：有托盘且开关打开时收进托盘，否则走「退出整个应用」
   consoleWin.on('close', (e) => {
+    if (typeof updates !== 'undefined' && updates?.isPreparing()) {
+      e.preventDefault();
+      return;
+    }
     if (quittingFromConsole) return;
     if (settings.closeToTray === false) return;
     if (!tray || tray.isDestroyed()) return;
     e.preventDefault();
+    if (settings.tuckLauncherDuringPlayback && win && !win.isDestroyed()) {
+      launcherHiddenForPlayback = consoleWin;
+    }
     consoleWin.hide();
   });
 
@@ -5087,7 +5095,7 @@ let browserBridge = null;
 let lastLibraryNotice = 0;
 
 function publishLibrary() {
-  sendTo(consoleWin, 'library:changed', settings.watchLibrary);
+  sendTo(consoleWin, 'library:changed', { items: settings.watchLibrary, categories: settings.libraryCategories });
 }
 
 function libraryPlayerSender(event) {
@@ -5106,12 +5114,13 @@ function openLibraryVideo(request) {
   createWindow(true);
 }
 
-async function addLibraryVideo(text) {
+async function addLibraryVideo(text, categoryId) {
   const identified = await identifyVideo(text);
   if (!identified) return { ok: false, message: '没有识别到 B 站视频链接或 BV/av 号' };
   const info = await fetchVideoInfo(identified.id);
   const id = normalizedId(info.ok ? info.id : identified.id) || identified.id;
-  const item = upsertVideo(settings.watchLibrary, { id, part: identified.part, title: info.title, saved: true });
+  const item = upsertVideo(settings.watchLibrary, { id, part: identified.part, title: info.title, saved: true,
+    categoryId: settings.libraryCategories.some((g) => g.id === categoryId) ? categoryId : undefined });
   persist();
   publishLibrary();
   return { ok: true, item, requestedPart: identified.part };
@@ -5158,25 +5167,6 @@ function ensureBrowserBridge(install) {
 }
 
 function registerIpc() {
-  ipcMain.handle('release:check', async (event) => {
-    if (!updateSender(event)) return { ok: false };
-    try {
-      const version = app.getVersion();
-      const releases = await githubClient().history();
-      const latest = releases[0]?.version || '';
-      const current = parseVersion(version) ? version : version.replace(/-mod$/, '');
-      return { ok: true, version, latest, releases,
-        available: !!latest && !!parseVersion(current) && compareVersions(latest, current) > 0 };
-    } catch {
-      return { ok: false, message: '暂时无法读取 GitHub 发行记录，请稍后重试。' };
-    }
-  });
-  ipcMain.handle('release:open', async (event) => {
-    if (!updateSender(event)) return false;
-    await shell.openExternal(RELEASES_PAGE);
-    return true;
-  });
-
   ipcMain.handle('library:install-script', async (event) => {
     if (!updateSender(event)) return { ok: false };
     try {
@@ -5187,8 +5177,15 @@ function registerIpc() {
       return { ok: false, message: '无法打开脚本安装页。请确认本机 32179 端口可用。' };
     }
   });
-  ipcMain.handle('library:add', (event, text) =>
-    updateSender(event) ? addLibraryVideo(text === null ? clipboard.readText() : text) : { ok: false });
+  ipcMain.handle('library:add', (event, text, categoryId) =>
+    updateSender(event) ? addLibraryVideo(text === null ? clipboard.readText() : text, categoryId) : { ok: false });
+  ipcMain.handle('library:category', (event, command) => {
+    if (!updateSender(event) || !command || typeof command !== 'object') return false;
+    if (!editLibraryCategory(settings.libraryCategories, settings.watchLibrary, command)) return false;
+    persist();
+    publishLibrary();
+    return true;
+  });
   ipcMain.handle('library:remove', (event, id) => {
     if (!updateSender(event)) return false;
     const item = settings.watchLibrary.find((entry) => entry.id === id && entry.saved);
@@ -6136,7 +6133,7 @@ function registerIpc() {
   ipcMain.handle('hotkeys:update', (_e, next = {}) => {
     const valid = {};
     for (const [k, v] of Object.entries(next)) {
-      if (Object.prototype.hasOwnProperty.call(DEFAULT_HOTKEYS, k) && typeof v === 'string' && v.trim()) {
+      if (Object.prototype.hasOwnProperty.call(DEFAULT_HOTKEYS, k) && typeof v === 'string' && (v === '' || v.trim())) {
         valid[k] = v.trim();
       }
     }
@@ -6479,6 +6476,14 @@ async function registerUpdates() {
 
   const actions = {
     status: updates.snapshot,
+    'auto-mode': (enabled) => {
+      if (typeof enabled === 'boolean' && enabled !== settings.autoCheckUpdates) {
+        settings.autoCheckUpdates = enabled;
+        persist();
+        if (enabled) void updates.check();
+      }
+      return settings.autoCheckUpdates === true;
+    },
     check: updates.check,
     download: updates.download,
     cancel: updates.cancel,
@@ -6489,9 +6494,9 @@ async function registerUpdates() {
     }
   };
   for (const [action, handle] of Object.entries(actions)) {
-    ipcMain.handle('update:' + action, event => {
+    ipcMain.handle('update:' + action, (event, value) => {
       if (!updateSender(event)) throw new Error('无权使用更新服务');
-      return handle();
+      return handle(value);
     });
   }
 
@@ -6542,6 +6547,7 @@ if (!gotLock) {
 
     loadSettings();
     settings.watchLibrary = restoreLibrary(settings.watchLibrary, settings);
+    settings.libraryCategories = restoreLibraryCategories(settings.libraryCategories);
     if (fs.existsSync(browserTokenFile())) ensureBrowserBridge(false).catch((error) => {
       console.warn('[browser bridge]', error.message);
     });
@@ -6573,16 +6579,14 @@ if (!gotLock) {
     }
 
     registerIpc();
+    await registerUpdates();
     createTray(); // 先建托盘：启动器被收进托盘后还要有个入口能叫回来
     // 上游：沉浸模式下显示环境变了要重新贴合视频比例
     for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
       screen.on(event, fitImmersionWindow);
     }
-    const launcher = createConsole(); // 先出启动器，配置好了再点「启动跟跑」
-    // 上游：更新器正在准备时拦截关闭，避免装到一半
-    launcher.on('close', event => {
-      if (updates?.isPreparing()) event.preventDefault();
-    });
+    createConsole();
+    if (settings.autoCheckUpdates === true) void updates.check();
     registerHotkeys();
     // Windows 手柄输入由独立子进程处理，关闭手柄快捷键时无需启动它。
     if (settings.gamepad.enabled) gamepad.start(handleGamepadFrame);

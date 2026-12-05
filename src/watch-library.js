@@ -1,5 +1,7 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
+
 const VIDEO_ID = /^(?:BV[0-9A-Za-z]{10}|av\d{1,16})$/i;
 const SHORT_HOSTS = new Set(['b23.tv', 'bili2233.cn']);
 
@@ -52,7 +54,7 @@ async function identifyVideo(text, fetchUrl = fetch) {
 }
 
 // One record per video. Removing a saved item keeps its viewing history.
-function upsertVideo(library, { id, part, title, saved, watchedAt, inHistory, seconds, duration }) {
+function upsertVideo(library, { id, part, title, saved, watchedAt, inHistory, seconds, duration, categoryId }) {
   id = normalizedId(id);
   if (!id) return null;
   let item = library.find((entry) => entry.id === id);
@@ -61,6 +63,7 @@ function upsertVideo(library, { id, part, title, saved, watchedAt, inHistory, se
     library.push(item);
   }
   if (typeof title === 'string' && title.trim()) item.title = title.trim().slice(0, 300);
+  if (typeof categoryId === 'string') item.categoryId = categoryId;
   if (typeof saved === 'boolean') item.saved = saved;
   if (typeof inHistory === 'boolean') item.inHistory = inHistory;
   if (Number.isFinite(watchedAt) && watchedAt > 0) {
@@ -103,4 +106,40 @@ function clearWatchHistory(items) {
   return items.filter(({ saved }) => saved).map((item) => ({ ...item, inHistory: false }));
 }
 
-module.exports = { identifyVideo, normalizedId, partNumber, videoLink, upsertVideo, restoreLibrary, clearWatchHistory };
+function restoreLibraryCategories(raw) {
+  const groups = [{ id: '', name: '未分类', collapsed: Array.isArray(raw) &&
+    raw.some((group) => group?.id === '' && group.collapsed === true) }];
+  for (const group of Array.isArray(raw) ? raw : []) {
+    const name = typeof group?.name === 'string' ? group.name.trim() : '';
+    if (!name || name.length > 40 || typeof group.id !== 'string' || !group.id ||
+        groups.some((g) => g.id === group.id || g.name.toLowerCase() === name.toLowerCase())) continue;
+    groups.push({ id: group.id, name, collapsed: group.collapsed === true });
+  }
+  return groups;
+}
+
+function editLibraryCategory(groups, items, { action, id, name, video, collapsed } = {}) {
+  const group = groups.find((g) => g.id === id);
+  if (action === 'create' || action === 'rename') {
+    const label = typeof name === 'string' ? name.trim() : '';
+    if (!label || label.length > 40 ||
+        groups.some((g) => (action === 'create' || g !== group) && g.name.toLowerCase() === label.toLowerCase())) return false;
+    if (action === 'create') groups.push({ id: randomUUID(), name: label, collapsed: false });
+    else if (group?.id) group.name = label;
+    else return false;
+    return true;
+  }
+  if (!group) return false;
+  if (action === 'collapse') group.collapsed = collapsed === true;
+  else if (action === 'move') {
+    const item = items.find((entry) => entry.saved && entry.id === video);
+    if (!item) return false;
+    item.categoryId = id;
+  } else if (action === 'remove' && group.id) {
+    groups.splice(groups.indexOf(group), 1);
+    for (const item of items) if (item.categoryId === id) item.categoryId = '';
+  } else return false;
+  return true;
+}
+
+module.exports = { identifyVideo, normalizedId, partNumber, videoLink, upsertVideo, restoreLibrary, clearWatchHistory, restoreLibraryCategories, editLibraryCategory };
