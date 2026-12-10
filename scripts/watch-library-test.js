@@ -67,7 +67,10 @@ test('浏览器桥接需要令牌，正确转交是否加入清单，安装脚�
   assert.equal(install.status, 200);
   const script = await install.text();
   assert.ok(script.includes(token));
-  assert.ok(!script.includes('__GIFA_TOKEN__'));
+  assert.ok(!script.includes('GIFA_LOCAL_PAIRING'));
+  assert.ok(script.includes('"endpoint":"http://127.0.0.1:32180"'));
+  assert.ok(!source.includes(token));
+  assert.match(script, /@updateURL\s+https:\/\/raw\.githubusercontent\.com\/YingLuoHuaFa\/GIFA-Pro\/current\/src\/GIFA\.user\.js/);
   assert.doesNotThrow(() => new vm.Script(script));
   const endpoint = new URL('/push', bridge.installUrl);
   const body = { url: `https://www.bilibili.com/video/${first}/?p=4`, save: false };

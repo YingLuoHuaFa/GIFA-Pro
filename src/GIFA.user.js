@@ -1,22 +1,29 @@
 // ==UserScript==
 // @name         GIFA 发送 B 站攻略
 // @namespace    gifa-local
-// @version      1.1.0
+// @version      1.2.0
 // @description  将当前 B 站视频和分 P 发到本机 GIFA
 // @match        https://www.bilibili.com/video/*
+// @run-at       document-idle
+// @noframes
 // @connect      127.0.0.1
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
 // @grant        GM_setValue
-// @downloadURL  none
-// @updateURL    none
+// @downloadURL  https://raw.githubusercontent.com/YingLuoHuaFa/GIFA-Pro/current/src/GIFA.user.js
+// @updateURL    https://raw.githubusercontent.com/YingLuoHuaFa/GIFA-Pro/current/src/GIFA.user.js
 // ==/UserScript==
 
 (() => {
   'use strict';
-  const token = __GIFA_TOKEN__;
-  const endpoint = __GIFA_ENDPOINT__;
+  if (window.top !== window.self) return;
+  // The loopback installer fills this line. The public update stays unpaired.
+  const installPairing = null; // GIFA_LOCAL_PAIRING
+  const pairingKey = 'gifaLocalPairing';
+  const isPairing = (value) => /^[a-f0-9]{64}$/.test(value?.token || '') &&
+    /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(value?.endpoint || '');
+  if (isPairing(installPairing)) GM_setValue(pairingKey, installPairing);
   let running = false;
   let noticeTimer;
   const host = document.createElement('div');
@@ -110,9 +117,9 @@
     gear.setAttribute('aria-expanded', String(open));
     if (open) {
       saveSetting.checked = GM_getValue('saveToList', true);
-      saveSetting.focus();
+      saveSetting.focus({ preventScroll: true });
     } else if (returnFocus) {
-      gear.focus();
+      gear.focus({ preventScroll: true });
     }
   }
 
@@ -120,7 +127,7 @@
   saveSetting.addEventListener('change', () => GM_setValue('saveToList', saveSetting.checked));
   document.addEventListener('pointerdown', (event) => {
     if (!panel.hidden && !event.composedPath().includes(host)) setPanel(false);
-  }, true);
+  });
   ui.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !panel.hidden) {
       event.stopPropagation();
@@ -128,11 +135,13 @@
     }
   });
 
+  const toolbarRoot = '#arc_toolbar_report, .video-toolbar-container';
+  const toolbarSelector = '#arc_toolbar_report .video-toolbar-left, .video-toolbar-container .video-toolbar-left';
+  const shareSelector = '.video-share-wrap, .video-share, [data-action="share"], [aria-label="分享"], [title="分享"]';
+
   function mount() {
     const isVideo = /^\/video\/(?:BV[0-9A-Za-z]{10}|av[0-9]+)\/?$/i.test(location.pathname);
-    const toolbar = isVideo && document.querySelector(
-      '#arc_toolbar_report .video-toolbar-left, .video-toolbar-container .video-toolbar-left, .video-toolbar-left'
-    );
+    const toolbar = isVideo && document.querySelector(toolbarSelector);
     if (!toolbar) {
       if (host.isConnected) {
         setPanel(false);
@@ -141,7 +150,7 @@
       return;
     }
 
-    const share = toolbar.querySelector('.video-share-wrap, .video-share, [data-action="share"], [aria-label="分享"], [title="分享"]');
+    const share = toolbar.querySelector(shareSelector);
     let item = share;
     while (item && item.parentElement !== toolbar) item = item.parentElement;
     if (host.parentElement === toolbar && (!item || item.nextElementSibling === host)) return;
@@ -150,17 +159,30 @@
   }
 
   let mountQueued = false;
-  const observer = new MutationObserver(() => {
+  function queueMount() {
     if (mountQueued) return;
     mountQueued = true;
     requestAnimationFrame(() => {
       mountQueued = false;
       mount();
     });
+  }
+
+  // Ignore unrelated changes, including hydration and scrolling effects in the site header.
+  const observer = new MutationObserver((records) => {
+    if (records.some(({ target, addedNodes, removedNodes }) => {
+      if (target.closest?.(toolbarRoot)) return true;
+      return [...addedNodes, ...removedNodes].some((node) =>
+        node.matches?.(toolbarRoot) || node.querySelector?.(toolbarRoot));
+    })) queueMount();
   });
-  observer.observe(document.body, { childList: true, subtree: true });
-  window.addEventListener('popstate', mount);
-  mount();
+  function start() {
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('popstate', queueMount);
+    mount();
+  }
+  if (document.readyState === 'complete') start();
+  else window.addEventListener('load', start, { once: true });
 
   const notify = (text) => {
     message.textContent = text;
@@ -171,6 +193,12 @@
 
   function push(save) {
     if (running) return;
+    const pairing = GM_getValue(pairingKey, null);
+    if (!isPairing(pairing)) {
+      notify('请从 GIFA 的浮窗设置安装脚本以完成配对');
+      return;
+    }
+    const { token, endpoint } = pairing;
     running = true;
     button.disabled = true;
     const finish = (text) => {

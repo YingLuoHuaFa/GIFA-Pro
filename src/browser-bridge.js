@@ -28,7 +28,8 @@ function startBrowserBridge({ token, source, push, port = PORT }) {
     if (req.method === 'GET' && req.url === installPath) {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8',
         'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-      res.end(source.replace('__GIFA_TOKEN__', JSON.stringify(token)).replace('__GIFA_ENDPOINT__', JSON.stringify(base)));
+      const pairing = JSON.stringify({ token, endpoint: base });
+      res.end(source.replace('null; // GIFA_LOCAL_PAIRING', () => pairing + ';'));
       return;
     }
     if (req.method !== 'POST' || req.url !== '/push') return reply(404, { ok: false });
