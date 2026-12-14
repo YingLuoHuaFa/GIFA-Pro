@@ -54,7 +54,7 @@ async function identifyVideo(text, fetchUrl = fetch) {
 }
 
 // One record per video. Removing a saved item keeps its viewing history.
-function upsertVideo(library, { id, part, title, saved, watchedAt, inHistory, seconds, duration, categoryId }) {
+function upsertVideo(library, { id, part, title, saved, watchedAt, inHistory, seconds, duration, categoryId, completed, cover, owner, pageCount }) {
   id = normalizedId(id);
   if (!id) return null;
   let item = library.find((entry) => entry.id === id);
@@ -64,6 +64,10 @@ function upsertVideo(library, { id, part, title, saved, watchedAt, inHistory, se
   }
   if (typeof title === 'string' && title.trim()) item.title = title.trim().slice(0, 300);
   if (typeof categoryId === 'string') item.categoryId = categoryId;
+  if (typeof completed === 'boolean') item.completed = completed;
+  if (typeof cover === 'string' && cover.startsWith('https://')) item.cover = cover;
+  if (typeof owner === 'string' && owner) item.owner = owner;
+  if (Number.isSafeInteger(pageCount) && pageCount > 0) item.pageCount = pageCount;
   if (typeof saved === 'boolean') item.saved = saved;
   if (typeof inHistory === 'boolean') item.inHistory = inHistory;
   if (Number.isFinite(watchedAt) && watchedAt > 0) {
@@ -84,6 +88,7 @@ function restoreLibrary(raw, legacy) {
       if (!record || !normalizedId(record.id)) continue;
       const item = upsertVideo(items, { ...record, inHistory: record.inHistory ?? !!record.watchedAt,
         seconds: undefined, duration: undefined });
+      if (Number.isFinite(record.addedAt)) item.addedAt = record.addedAt;
       for (const [part, position] of Object.entries(record.positions || {})) {
         if (String(partNumber(part)) !== part || !Number.isFinite(position?.seconds) ||
             !Number.isFinite(position?.duration) || position.seconds < 0 ||

@@ -45,6 +45,53 @@ const LAYOUT_FAIL = {
 document.addEventListener('DOMContentLoaded', init);
 
 async function init() {
+  const prompt = $('clipDialog');
+  window.api.onClipboardGuide((data) => {
+    if (!data) {
+      prompt.onclose = null;
+      if (prompt.open) prompt.close();
+      return;
+    }
+    const cover = $('clipCover');
+    cover.hidden = !data.cover;
+    cover.onerror = () => { cover.hidden = true; };
+    if (data.cover) cover.src = data.cover;
+    $('clipTitle').textContent = data.title;
+    $('clipMeta').textContent = [data.owner, 'P' + data.part, data.page?.part, data.page?.duration && watchClock(data.page.duration), data.existing ? '已在清单中，可调整分类' : ''].filter(Boolean).join(' · ');
+    $('clipUrl').textContent = data.url;
+    fillLibraryCategorySelect($('clipCategory'), data.categories, data.categoryId);
+    $('clipConfirm').textContent = data.existing ? '保存分类' : '加入清单';
+    const name = $('clipName');
+    const error = $('clipError');
+    const category = $('clipCategory');
+    name.hidden = error.hidden = true;
+    name.value = '';
+    category.disabled = false;
+    $('clipNew').textContent = '新建分类';
+    $('clipNew').onclick = () => {
+      name.hidden = !name.hidden;
+      category.disabled = !name.hidden;
+      $('clipNew').textContent = name.hidden ? '新建分类' : '选择已有';
+      error.hidden = true;
+      if (!name.hidden) name.focus();
+    };
+    let answer = null;
+    prompt.onclose = () => window.api.answerClipboardGuide(data.token, answer);
+    $('clipIgnore').onclick = $('clipClose').onclick = () => prompt.close();
+    $('clipPlay').textContent = data.existing ? '保存并跟跑' : '加入并跟跑';
+    $('clipConfirm').onclick = $('clipPlay').onclick = event => {
+      const label = name.value.trim();
+      if (!name.hidden && (!label || data.categories.some(group => group.name.toLowerCase() === label.toLowerCase()))) {
+        error.hidden = false;
+        error.textContent = '请输入有效且未使用的分类名称';
+        return;
+      }
+      answer = { id: category.value, name: name.hidden ? '' : label, play: event.currentTarget.id === 'clipPlay' };
+      prompt.close();
+    };
+    prompt.showModal();
+    $('clipCategory').focus();
+  });
   let initialGamepadModels;
   window.api.onGamepadDevices((models) => {
     if (!state.boot) initialGamepadModels = models;
@@ -57,14 +104,21 @@ async function init() {
   if (initialGamepadModels) state.boot.gamepadModels = initialGamepadModels;
   const s = state.boot.settings;
 
-  // 魔改扩展：字幕来源状态每秒刷新
-  pollSubtitleStatus();
-  setInterval(pollSubtitleStatus, 1000);
-  // 识别健康度和字幕状态一起刷
-  pollHealth();
-  setInterval(pollHealth, 1000);
+  let statusTimer;
+  const refreshStatus = () => {
+    void pollSubtitleStatus();
+    void pollHealth();
+  };
+  const syncStatusPolling = () => {
+    clearInterval(statusTimer);
+    if (document.hidden) return;
+    refreshStatus();
+    statusTimer = setInterval(refreshStatus, 1000);
+  };
+  document.addEventListener('visibilitychange', syncStatusPolling);
+  syncStatusPolling();
 
-  $('ver').textContent = 'v' + (state.boot.version || '').replace(/-dev$/, 'dev');
+  $('ver').textContent = 'v' + (state.boot.version || '').replace(/-dev(\d*)$/, 'dev$1');
 
   // 滑块拖动时同步左侧的填充；程序改值（fillSettings）那条路在 fillSettings 里单独调
   document.addEventListener('input', (e) => {
@@ -78,11 +132,17 @@ async function init() {
   const hotkeysTab = $('tab-hotkeys');
   if (hotkeysTab.checked) paintGamepadDisc();
   else hotkeysTab.addEventListener('change', paintGamepadDisc, { once: true });
-  applyNav(state.boot.nav);
+  let loginRevision = 0;
+  window.api.onLogin((nav) => {
+    loginRevision += 1;
+    applyNav(nav);
+  });
+  void window.api.nav().then((nav) => {
+    if (loginRevision === 0) applyNav(nav);
+  }, () => {
+    if (loginRevision === 0) applyNav({ ok: false });
+  });
 
-  renderLastPart(s);
-  renderLastWatched(s);
-  updateVideoMeta();
 
   wireVideo();
   wireWatchLibrary({ items: s.watchLibrary || [], categories: s.libraryCategories || [] });
@@ -103,7 +163,6 @@ async function init() {
 
   window.api.onFloatState(setFloatState);
   window.api.onNotice((text) => toast(text));
-  window.api.onLogin((nav) => applyNav(nav));
   window.api.onAutoCenterResult((result) => {
     if (!result) return;
     if (result.ok) toast('圆心已对准，布局已更新');
@@ -113,18 +172,6 @@ async function init() {
   window.api.onSettingsChanged((next) => {
     state.boot.settings = next;
     fillSettings(next);
-    // 浮窗换片 / 自动连播下一 P 时，「上次看到」要立刻跟上
-    renderLastWatched(next);
-    if (state.video && next.lastVideoId && state.video.id &&
-      String(next.lastVideoId).toLowerCase() !== String(state.video.id).toLowerCase()) {
-      state.video = null;
-    }
-    if (!state.video) renderLastPart(next);
-    else if (next.lastPart && next.lastPart !== state.video.p) {
-      state.video.p = next.lastPart;
-      renderParts();
-    }
-    updateVideoMeta();
   });
 }
 
@@ -138,29 +185,7 @@ function wireVideo() {
       tab.focus({ preventScroll: true });
     });
   }
-  $('launchForm').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const text = $('url').value.trim();
-    launch(text, partForLaunch(text, state.boot.settings, $('part').value));
-  });
-  $('btnResume').addEventListener('click', resumeLast);
-  const cover = $('resumeCover');
-  cover.addEventListener('load', () => { cover.hidden = false; });
-  cover.addEventListener('error', () => { cover.hidden = true; });
 
-  $('part').addEventListener('change', async () => {
-    const p = Number($('part').value) || 1;
-    if (!state.video) return;
-    state.video.p = p;
-    renderParts();
-    updateVideoMeta();
-    await window.api.save({ lastPart: p });
-    await window.api.load({ text: state.video.text, p });
-    await window.api.action('float-load', { text: state.video.text, p });
-    updateVideoMeta();
-  });
-
-  $('btnStop').addEventListener('click', () => window.api.action('stop-float'));
 }
 
 function wireWatchLibrary(initial) {
@@ -170,10 +195,52 @@ function wireWatchLibrary(initial) {
   const install = $('btnInstallBrowserScript');
   const clearHistory = $('libraryClearHistory');
   let library = initial;
+  let renderPending = false;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !renderPending) return;
+    renderPending = false;
+    renderWatchLibrary(library);
+  });
+  const historyPanel = $('libraryHistory').closest('details');
+  historyPanel.addEventListener('toggle', () => {
+    if (historyPanel.open) renderWatchLibrary(library);
+  });
+  document.querySelector('.library-status').addEventListener('change', () => renderWatchLibrary(library));
+  $('librarySort').onchange = () => renderWatchLibrary(library);
   const search = $('librarySearch');
+  window.api.onGuideProgress(({id, part, position}) => {
+    const entry = library.items.find(item => item.id === id);
+    if (!entry || !position) return;
+    const switched = entry.part !== part;
+    entry.part = part;
+    entry.positions[part] = position;
+    if (document.hidden) { renderPending = true; return; }
+    if (switched || $('librarySort').value === 'progress') return renderWatchLibrary(library);
+    const row = document.querySelector('#libraryItems .guide-select[data-id="' + CSS.escape(id) + '"]');
+    if (row && !entry.completed) row.lastElementChild.textContent = guidePercent(entry) + '%';
+    if (selectedGuideId === id) {
+      updateGuidePosition(entry);
+      const button = $('partGrid').children[part - 1];
+      if (button && !$('partGrid').hidden) {
+        button.classList.toggle('watched', position.seconds >= position.duration * 0.95);
+      }
+    }
+    const history = $('libraryHistory');
+    if (history.closest('details').open) {
+      const meta = history.querySelector('li[data-id="' + CSS.escape(id) + '"] .watch-progress');
+      if (meta) {
+        meta.textContent = 'P' + part + ' · ' + watchClock(position.seconds) + ' / ' + watchClock(position.duration) + ' · ' + fmtWatchedAt(entry.watchedAt);
+        const meter = meta.nextElementSibling;
+        meter.hidden = false;
+        meter.max = position.duration;
+        meter.value = position.seconds;
+      }
+    }
+  });
   window.api.onLibraryChanged((next) => {
     library = next;
-    renderWatchLibrary(library);
+    if (document.hidden) renderPending = true;
+    else renderWatchLibrary(library);
   });
   search.addEventListener('input', () => renderWatchLibrary(library));
   $('libraryNewCategory').addEventListener('click', () => openLibraryCategoryDialog());
@@ -260,8 +327,14 @@ async function changeLibraryCategory(command) {
   return false;
 }
 
+const categoryOptionSignatures = new WeakMap();
+
 function fillLibraryCategorySelect(select, categories, selection) {
-  const signature = JSON.stringify(categories.map(({ id, name }) => [id, name]));
+  let signature = categoryOptionSignatures.get(categories);
+  if (signature === undefined) {
+    signature = JSON.stringify(categories.map(({ id, name }) => [id, name]));
+    categoryOptionSignatures.set(categories, signature);
+  }
   if (select.dataset.options !== signature) {
     select.replaceChildren(...categories.map(({ id, name }) => new Option(name, id)));
     select.dataset.options = signature;
@@ -269,24 +342,180 @@ function fillLibraryCategorySelect(select, categories, selection) {
   select.value = categories.some((group) => group.id === selection) ? selection : '';
 }
 
+let selectedGuideId = '';
+
+function guidePercent(item) {
+  const position = item.positions[item.part];
+  return item.completed ? 100 : position ? Math.min(100, Math.round(position.seconds * 100 / position.duration)) : 0;
+}
+
+function renderPartGrid(item) {
+  const trigger = $('guidePart');
+  const grid = $('partGrid');
+  const count = Math.max(item.pageCount || 1, item.part);
+  const selected = Number(trigger.value);
+  trigger.textContent = 'P' + selected + ' / ' + count + (grid.hidden ? '  ▾' : '  ▴');
+  trigger.setAttribute('aria-expanded', String(!grid.hidden));
+  if (grid.hidden) return;
+  const entries = document.createDocumentFragment();
+  for (let part = 1; part <= Math.min(count, 3000); part++) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = String(part);
+    button.value = String(part);
+    const progress = item.positions[part];
+    const watched = progress?.duration > 0 && progress.seconds >= progress.duration * 0.95;
+    button.classList.toggle('watched', watched);
+    button.setAttribute('aria-pressed', String(selected === part));
+    button.title = 'P' + part + (watched ? ' · 已看完' : progress ? ' · ' + watchClock(progress.seconds) : ' · 未观看');
+    button.setAttribute('aria-label', button.title);
+    entries.append(button);
+  }
+  grid.replaceChildren(entries);
+}
+
+function wirePartPicker(item) {
+  const trigger = $('guidePart');
+  const grid = $('partGrid');
+  if (trigger.dataset.id !== item.id || trigger.dataset.current !== String(item.part)) {
+    trigger.dataset.id = item.id;
+    trigger.dataset.current = String(item.part);
+    trigger.value = String(item.part);
+    grid.hidden = true;
+  }
+  trigger.hidden = (item.pageCount || 1) < 2 && item.part === 1;
+  function close() {
+    grid.hidden = true;
+    renderPartGrid(item);
+    trigger.focus({preventScroll: true});
+  }
+  trigger.onclick = () => {
+    if (!grid.hidden) return close();
+    grid.hidden = false;
+    renderPartGrid(item);
+    const selected = grid.querySelector('[aria-pressed=true]');
+    if (selected) {
+      grid.scrollTop = selected.offsetTop - (grid.clientHeight - selected.offsetHeight) / 2;
+      selected.focus({preventScroll: true});
+    }
+  };
+  grid.onclick = event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    trigger.value = button.value;
+    close();
+    updateGuidePosition(item);
+  };
+  grid.onkeydown = event => {
+    if (event.key === 'Escape') close();
+  };
+  renderPartGrid(item);
+}
+
+function updateGuidePosition(item) {
+  const part = Number($('guidePart').value) || item.part;
+  const position = item.positions[part];
+  $('guideTime').textContent = 'P' + part + (position ? '　' + watchClock(position.seconds) + ' / ' + watchClock(position.duration) : ' · 暂无进度');
+  $('guideProgress').hidden = !position;
+  if (position) $('guideProgress').value = position.seconds / position.duration * 100;
+}
+
+function showGuide(item, categories) {
+  selectedGuideId = item?.id || '';
+  $('guideEmpty').hidden = !!item;
+  $('guideDetail').hidden = !item;
+  for (const row of document.querySelectorAll('.guide-select')) {
+    row.setAttribute('aria-pressed', String(row.dataset.id === selectedGuideId));
+  }
+  if (!item) return;
+  $('guideTitle').textContent = item.title;
+  $('guideByline').textContent = [item.owner, item.id].filter(Boolean).join(' · ');
+  const cover = $('guideCover');
+  cover.hidden = !item.cover;
+  if (item.cover && cover.getAttribute('src') !== item.cover) cover.src = item.cover;
+  const parts = $('guidePart');
+  wirePartPicker(item);
+  updateGuidePosition(item);
+  $('guideRecent').textContent = item.watchedAt ? '最近观看 · ' + fmtWatchedAt(item.watchedAt) : '尚未观看';
+  fillLibraryCategorySelect($('guideCategory'), categories, item.categoryId);
+  $('guideCategory').onchange = async () => {
+    if (!await changeLibraryCategory({action:'move', id:$('guideCategory').value, video:item.id})) {
+      $('guideCategory').value = item.categoryId || '';
+    }
+  };
+  $('guidePlay').textContent = item.watchedAt ? '继续观看' : '开始跟跑';
+  $('guidePlay').onclick = async () => {
+    if (!await window.api.libraryPlay(item.id, Number(parts.value))) toast('无法打开这条攻略', true);
+  };
+  $('guideDone').textContent = item.completed ? '取消看完' : '标记看完';
+  $('guideDone').onclick = () => window.api.libraryCompleted(item.id, !item.completed);
+  $('guideRemove').onclick = () => window.api.libraryRemove(item.id);
+}
+
+function renderGuideRows(list, entries, categories) {
+  const previous = new Map([...list.children].map(row => [row.dataset.id, row]));
+  let cursor = list.firstElementChild;
+  for (const item of entries) {
+    let row = previous.get(item.id);
+    if (!row) {
+      row = document.createElement('li');
+      row.dataset.id = item.id;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'guide-select';
+      button.dataset.id = item.id;
+      button.ondblclick = () => window.api.libraryPlay(item.id);
+      button.oncontextmenu = event => {
+        event.preventDefault();
+        window.api.guideMenu(item.id);
+      };
+      button.append(document.createElement('span'), document.createElement('span'), document.createElement('span'));
+      row.append(button);
+    }
+    const button = row.firstElementChild;
+    button.onclick = () => showGuide(item, categories);
+    button.setAttribute('aria-pressed', String(item.id === selectedGuideId));
+    const pos = item.positions[item.part];
+    const values = [item.title, 'P' + item.part + (item.pageCount ? '/' + item.pageCount : ''), item.completed ? '已看完' :
+      (pos ? Math.min(100, Math.round(pos.seconds / pos.duration * 100)) + '%' : '—')];
+    values.forEach((text, index) => {
+      if (button.children[index].textContent !== text) button.children[index].textContent = text;
+    });
+    button.title = item.title;
+    if (row !== cursor) list.insertBefore(row, cursor);
+    cursor = row.nextElementSibling;
+    previous.delete(item.id);
+  }
+  for (const stale of previous.values()) stale.remove();
+}
+
 function renderWatchLibrary({ items, categories }) {
   const saved = items.filter((item) => item.saved);
-  const history = items.filter((item) => item.inHistory).sort((a, b) => b.watchedAt - a.watchedAt);
+  const history = items.filter((item) => item.inHistory);
+  const status = document.querySelector('input[name=libraryStatus]:checked').value;
   const query = $('librarySearch').value.trim().toLowerCase();
   const addTo = $('libraryAddCategory');
   fillLibraryCategorySelect(addTo, categories, addTo.value);
 
+  const categoryNames = new Map(categories.map(group => [group.id, group.name]));
+  const sort = $('librarySort').value;
   const groups = new Map(categories.map((group) => [group.id, []]));
   let matches = 0;
   for (const item of saved) {
-    if (query && !item.title.toLowerCase().includes(query) && !item.id.toLowerCase().includes(query)) continue;
+    const itemStatus = item.completed ? 'done' : item.watchedAt ? 'watching' : 'queued';
+    if (status !== 'all' && status !== itemStatus) continue;
+    if (query && ![item.title, item.owner, item.id, categoryNames.get(item.categoryId || '')]
+      .some(value => value?.toLowerCase().includes(query))) continue;
     (groups.get(item.categoryId) || groups.get(''))?.push(item);
     matches += 1;
   }
   const container = $('libraryItems');
   const previous = new Map([...container.children].map((element) => [element.dataset.categoryId, element]));
   for (const group of categories) {
-    const rows = groups.get(group.id).sort((a, b) => b.watchedAt - a.watchedAt);
+    const rows = groups.get(group.id);
+    if (sort === 'added') rows.reverse().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    else if (sort === 'progress') rows.sort((a, b) => guidePercent(b) - guidePercent(a));
+    else rows.sort((a, b) => b.watchedAt - a.watchedAt);
     let section = previous.get(group.id);
     if (!section) {
       section = document.createElement('details');
@@ -317,6 +546,7 @@ function renderWatchLibrary({ items, categories }) {
       }
       section.append(list);
       section.addEventListener('toggle', async () => {
+        if (section.open) renderGuideRows(list, section.watchEntries, section.watchCategories);
         const collapsed = !section.open;
         if ($('librarySearch').value.trim() || String(collapsed) === section.dataset.collapsed) return;
         section.dataset.collapsed = String(collapsed);
@@ -331,17 +561,25 @@ function renderWatchLibrary({ items, categories }) {
     section.dataset.name = group.name;
     section.dataset.collapsed = String(group.collapsed);
     section.open = !!query || !group.collapsed;
-    section.hidden = !!query && !rows.length;
+    section.hidden = (!!query || status !== 'all') && !rows.length;
     section.querySelector('summary').textContent = `${group.name}（${rows.length}）`;
-    updateWatchRows(section.querySelector('.watch-list'), rows, false, categories);
+    section.watchEntries = rows;
+    section.watchCategories = categories;
+    if (section.open) renderGuideRows(section.querySelector('.watch-list'), rows, categories);
   }
   for (const section of previous.values()) section.remove();
-  $('libraryEmpty').hidden = query ? matches > 0 : saved.length > 0;
-  $('libraryEmpty').textContent = query ? '没有符合条件的视频' : '清单为空';
+  const visible = [...groups.values()].flat();
+  showGuide(visible.find(entry => entry.id === selectedGuideId) || visible[0], categories);
+  $('libraryEmpty').hidden = matches > 0;
+  $('libraryEmpty').textContent = query || status !== 'all' ? '没有符合条件的视频' : '清单为空';
   $('libraryHistoryEmpty').hidden = history.length > 0;
   $('libraryClearHistory').hidden = history.length === 0;
   $('libraryHistoryCount').textContent = history.length ? String(history.length) : '';
-  updateWatchRows($('libraryHistory'), history, true);
+  const historyList = $('libraryHistory');
+  if (historyList.closest('details').open) {
+    history.sort((a, b) => b.watchedAt - a.watchedAt);
+    updateWatchRows(historyList, history, true);
+  }
 }
 
 function watchClock(value) {
@@ -364,7 +602,10 @@ function updateWatchRows(list, entries, history, categories) {
       title.className = 'watch-title';
       const progress = document.createElement('span');
       progress.className = 'watch-progress';
-      copy.append(title, progress);
+      const meter = document.createElement('progress');
+      meter.className = 'watch-meter';
+      meter.setAttribute('aria-label', '当前分 P 观看进度');
+      copy.append(title, progress, meter);
       const play = document.createElement('button');
       play.type = 'button';
       play.className = 'small';
@@ -401,6 +642,12 @@ function updateWatchRows(list, entries, history, categories) {
     }
     row.querySelector('button').textContent = item.watchedAt ? '继续观看' : '开始跟跑';
     const position = item.positions[item.part];
+    const meter = row.querySelector('.watch-meter');
+    meter.hidden = !(position?.duration > 0);
+    if (!meter.hidden) {
+      meter.max = position.duration;
+      meter.value = position.seconds;
+    }
     row.querySelector('.watch-progress').textContent = [
       `P${item.part}`, position ? `${watchClock(position.seconds)} / ${watchClock(position.duration)}` :
         (!item.watchedAt ? '未观看' : ''), history ? fmtWatchedAt(item.watchedAt) : ''
@@ -412,136 +659,6 @@ function updateWatchRows(list, entries, history, categories) {
   for (const row of previous.values()) row.remove();
 }
 
-function partForLaunch(text, settings, selValue) {
-  const link = String(text || '').trim();
-  if (!link || link !== String(settings?.lastText || '').trim()) return undefined;
-  const selected = Number(selValue);
-  if (Number.isFinite(selected) && selected > 0) return Math.floor(selected);
-  return Math.max(1, Math.floor(Number(settings?.lastPart) || 1));
-}
-
-function resumeLast() {
-  const { lastText, lastPart } = state.boot.settings;
-  if (!lastText) {
-    toast('还没有观看记录', true);
-    return;
-  }
-  return launch(lastText, Math.max(1, Number(lastPart) || 1), true);
-}
-
-function renderLaunchLabel() {
-  const label = $('launchLabel');
-  if ($('btnLaunch').disabled) label.textContent = '载入中…';
-  else label.textContent = state.floatRunning ? '播放此链接' : '打开浮窗';
-}
-
-async function launch(text, part, resume = false) {
-  const launchButton = $('btnLaunch');
-  if (launchButton.disabled) return;
-  if (!text) {
-    toast('先粘一个 B 站链接', true);
-    $('url').focus();
-    return;
-  }
-
-  launchButton.disabled = true;
-  $('btnResume').disabled = true;
-  renderLaunchLabel();
-
-  try {
-    /* 我方修复：本地原文点击时要保留用户当前选中的分 P。
-     * 上游这里直接传 `part`，而 `part` 在「同一视频再次载入」时可能还是旧值，
-     * 导致点了 P3 却回到 P1。partForLaunch 专门处理这个场景。 */
-    const result = await window.api.load({ text, p: part });
-    if (!result.ok) {
-      toast(result.message || '载入失败', true);
-      return;
-    }
-    state.video = { text, id: result.id, title: result.title || '', pages: result.pages || [], p: result.p };
-    const previous = state.boot.settings;
-    const sameVideo = previous.lastVideoId === result.id;
-    Object.assign(previous, {
-      lastText: text,
-      lastPart: result.p,
-      lastTitle: result.title || (sameVideo ? previous.lastTitle : ''),
-      lastCover: result.cover || '',
-      lastVideoId: result.id,
-      lastPageCount: state.video.pages.length || (sameVideo ? previous.lastPageCount : 0),
-      lastWatchedAt: Date.now()
-    });
-    renderParts();
-    renderLastWatched(previous);
-    updateVideoMeta();
-
-    const wasRunning = state.floatRunning;
-    await window.api.action('start-float');
-    if (wasRunning) await window.api.action('float-load', { text, p: result.p, resume });
-    const hideKey = state.boot.settings.hotkeys?.toggleVisible;
-    const message = wasRunning ? '视频已载入' : '浮窗已打开';
-    toast(hideKey ? `${message}，${prettify(hideKey)} 可隐藏` : message);
-  } catch {
-    toast('没能启动播放，请重试', true);
-  } finally {
-    launchButton.disabled = false;
-    $('btnResume').disabled = false;
-    renderLaunchLabel();
-  }
-}
-
-function renderLastPart(s) {
-  if (state.video) return;
-  const sel = $('part');
-  const p = Math.max(1, Number(s.lastPart) || 1);
-  const total = Number(s.lastPageCount) || 0;
-  sel.textContent = '';
-  const opt = document.createElement('option');
-  opt.value = String(p);
-  opt.textContent = `▶ P${p}${total ? '/' + total : ''}`;
-  opt.title = opt.textContent;
-  sel.appendChild(opt);
-  sel.value = String(p);
-  sel.disabled = true;
-  sel.title = '载入视频后可选分 P';
-}
-
-function renderParts() {
-  const sel = $('part');
-  const pages = (state.video && state.video.pages) || [];
-  sel.textContent = '';
-
-  if (!pages.length) {
-    const opt = document.createElement('option');
-    opt.textContent = '仅 1 个分 P';
-    opt.value = '1';
-    opt.title = '仅 1 个分 P';
-    sel.appendChild(opt);
-    sel.value = '1';
-    sel.disabled = true;
-    sel.title = '仅 1 个分 P';
-    return;
-  }
-
-  sel.disabled = false;
-  const total = pages.length;
-  let curLabel = '';
-  for (const pg of pages) {
-    const opt = document.createElement('option');
-    opt.value = String(pg.page);
-    // 和浮窗的下拉保持一致：把「第几 P / 共几 P」写进文本，当前项加 ▶
-    const label = `P${pg.page}/${total} ${pg.part || ''}`.trim();
-    const cur = !!(state.video && pg.page === state.video.p);
-    opt.textContent = cur ? `▶ ${label}` : label;
-    opt.title = label;
-    sel.appendChild(opt);
-    if (cur) curLabel = label;
-  }
-  sel.value = String(state.video ? state.video.p : 1);
-  sel.title = curLabel ? `当前 ${curLabel}` : '分 P';
-}
-
-/* ------------------------------------------------------------ 上次看到 */
-
-/** 时间戳 → 今天 / 昨天 / M月D日，带上时分；老记录没有时间戳就返回空 */
 function fmtWatchedAt(ts) {
   const n = Number(ts);
   if (!Number.isFinite(n) || n <= 0) return '';
@@ -558,57 +675,6 @@ function fmtWatchedAt(ts) {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-/** 纯逻辑：从设置里挑出「上次看到」要显示的三段信息，便于离线回归 */
-function lastWatchedLabel(s) {
-  const name = String((s && (s.lastTitle || s.lastVideoId || s.lastText)) || '').trim();
-  if (!name) return null;
-  const p = Math.max(1, Number(s && s.lastPart) || 1);
-  const total = Number(s && s.lastPageCount) || 0;
-  return { name, part: `P${p}${total ? '/' + total : ''}`, when: fmtWatchedAt(s && s.lastWatchedAt) };
-}
-
-function coverSource(value) {
-  if (typeof value !== 'string' || !value) return '';
-  try {
-    const url = new URL(value.startsWith('//') ? 'https:' + value : value);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port ||
-      !/\.(hdslb|biliimg)\.com$/i.test(url.hostname)) return '';
-    url.protocol = 'https:';
-    return url.href;
-  } catch {
-    return '';
-  }
-}
-
-function renderLastWatched(settings) {
-  const bar = $('resumeBar');
-  const info = lastWatchedLabel(settings);
-  bar.hidden = !info || !settings.lastText;
-  if (bar.hidden) return;
-  $('resumeInfo').textContent = info.name;
-  $('resumeInfo').title = [info.name, info.part, info.when].filter(Boolean).join(' · ');
-  $('resumePart').textContent = info.part;
-  $('resumeWhen').textContent = info.when;
-
-  const cover = $('resumeCover');
-  const src = coverSource(settings.lastCover);
-  if ((cover.getAttribute('src') || '') !== src) {
-    cover.hidden = true;
-    if (src) cover.src = src;
-    else cover.removeAttribute('src');
-  }
-}
-
-function updateVideoMeta() {
-  const video = state.video;
-  const fallback = lastWatchedLabel(state.boot.settings);
-  const label = video ? video.title || video.id : fallback?.name || '等待载入视频';
-  const field = $('videoMeta');
-  field.hidden = !$('resumeBar').hidden && label === fallback?.name;
-  field.textContent = label;
-  field.title = label;
-}
-
 function setFloatState(next) {
   const current = typeof next === 'boolean' ? { running: next } : next || {};
   if (state.floatRunning && !current.running) renderPlaceButton(false);
@@ -622,9 +688,6 @@ function setFloatState(next) {
       ? state.hoverFaded ? '沉浸中 · 已变淡' : '沉浸模式'
       : '浮窗运行中';
   badge.className = 'badge ' + (state.floatRunning ? 'on' : 'off');
-  $('playingControls').hidden = !state.floatRunning;
-  $('btnStop').disabled = !state.floatRunning;
-  renderLaunchLabel();
   $('setImmersion').checked = state.immersion;
 }
 
@@ -714,6 +777,7 @@ function fillSettings(settings) {
   $('setHoldRate').value = String(HOLD_RATES.includes(holdRate) ? holdRate : 2);
   renderPlaybackHints();
   // 老 settings.json 没这个字段，默认视为开启
+  $('setClipboardWatch').checked = settings.watchClipboardLinks === true;
   $('setTuckLauncherDuringPlayback').checked = settings.tuckLauncherDuringPlayback === true;
   $('setResumeOnLaunch').checked = settings.resumeOnLaunch !== false;
 
@@ -1176,6 +1240,12 @@ function wireSettings() {
     window.api.save({ holdPlaybackRate: holdRate });
   });
 
+  $('setClipboardWatch').addEventListener('change', async (event) => {
+    const input = event.currentTarget;
+    try { await window.api.save({ watchClipboardLinks: input.checked }); }
+    catch { input.checked = state.boot.settings.watchClipboardLinks === true; toast('设置未保存', true); }
+  });
+
   $('setTuckLauncherDuringPlayback').addEventListener('change', async (event) => {
     const input = event.currentTarget;
     try {
@@ -1189,7 +1259,6 @@ function wireSettings() {
   $('setResumeOnLaunch').addEventListener('change', (e) => {
     state.boot.settings.resumeOnLaunch = e.target.checked;
     window.api.save({ resumeOnLaunch: e.target.checked });
-    updateVideoMeta();
   });
 
   $('setPin').addEventListener('change', (e) => window.api.action('pin', e.target.checked));
@@ -1575,7 +1644,10 @@ function paintKeys(kbd, acc) {
 function renderHookState() {
   const el = $('hkState');
   if (!el) return;
-  renderElevateState();
+  void window.api.elevation().then(elevated => {
+    state.boot.elevated = elevated;
+    renderElevateState();
+  });
   const count = Object.values(state.boot.settings.hotkeys || {}).filter(Boolean).length;
   const running = !!state.boot.hookRunning;
   el.className = 'hk-state' + (running ? ' ok' : count ? ' bad' : '');

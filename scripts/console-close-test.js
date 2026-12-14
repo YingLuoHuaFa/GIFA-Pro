@@ -107,6 +107,7 @@ function harness({ withVideo = true, destroyThrows = false, tuckLauncher = false
     const app = deps.app;
     const process = deps.process;
     const __dirname = deps.__dirname;
+    let libraryDirty = false;
     ${grab(mainSrc, 'createConsole')}
     ${grab(mainSrc, 'showConsoleWindow')}
     ${grab(mainSrc, 'restoreLauncherAfterPlayback')}

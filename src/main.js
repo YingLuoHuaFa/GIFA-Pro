@@ -23,7 +23,7 @@ const {
 } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
-const { execFile, execFileSync, spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { createUpdateController, installExitHook, resolveUpdater } = require('./update-controller');
 const { githubClient, RELEASES_PAGE } = require('./update-github');
@@ -61,7 +61,7 @@ app.commandLine.appendSwitch('disable-features', 'UseEcoQoSForBackgroundProcess'
 let cachedElevated = null;
 // 提权重启时带上的标记，用来区分「本来就没提权」和「用户刚拒绝过 UAC」
 const ELEVATE_FLAG = '--elevated';
-function isElevated() {
+async function isElevated() {
   if (cachedElevated !== null) return cachedElevated;
   try {
     // 用 PowerShell 而不是 `whoami /groups`：在 Git Bash / MSYS 里启动时，
@@ -74,7 +74,7 @@ function isElevated() {
       'v1.0',
       'powershell.exe'
     );
-    const out = execFileSync(
+    const { stdout: out } = await require('node:util').promisify(execFile)(
       psExe,
       [
         '-NoProfile',
@@ -457,6 +457,7 @@ const DEFAULT_SETTINGS = {
   // 关闭启动器时最小化到托盘（false = 点 X 直接退出整个程序）
   closeToTray: true,
   tuckLauncherDuringPlayback: false,
+  watchClipboardLinks: false,
   // 托盘单击行为：'launcher' 显示启动器（默认） | 'float' 切换浮窗
   trayClickAction: 'launcher',
   opacity: 1,
@@ -648,6 +649,7 @@ let launcherHiddenForPlayback = null;
 let quittingFromConsole = false; // 关启动器 = 退出整个应用，防止 closed 事件重入
 let failedHotkeys = [];
 let saveTimer = null;
+let settingsWrite = null;
 // 渲染层上报的输入状态：打字时不该触发单键热键，但「窗口在前台」不等于在打字
 let typingInField = false;
 let capturingHotkey = false;
@@ -728,6 +730,7 @@ function loadSettings() {
 function flushSettings(atomic = false) {
   clearTimeout(saveTimer);
   saveTimer = null;
+  settingsWrite = null;
   const file = settingsFile();
   let temporaryDir;
   try {
@@ -753,9 +756,37 @@ function flushSettings(atomic = false) {
   }
 }
 
-function persist() {
+async function writeSettingsInBackground() {
+  saveTimer = null;
+  const file = settingsFile();
+  const contents = JSON.stringify(settings, null, 2);
+  const write = {};
+  settingsWrite = write;
+  let temporaryDir;
+  try {
+    const directory = path.dirname(file);
+    await fs.promises.mkdir(directory, { recursive: true });
+    temporaryDir = await fs.promises.mkdtemp(path.join(directory, '.settings-'));
+    const temporary = path.join(temporaryDir, 'settings.json');
+    await fs.promises.writeFile(temporary, contents, { encoding: 'utf8', flag: 'wx', flush: true });
+    // Keep the check and replacement together. A synchronous exit flush must win.
+    if (settingsWrite === write) {
+      fs.renameSync(temporary, file);
+      settingsWrite = null;
+    }
+  } catch (err) {
+    console.error('[settings] 写入失败', err);
+  } finally {
+    if (temporaryDir) {
+      await fs.promises.rm(temporaryDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}
+
+function persist(progressOnly = false) {
+  if (progressOnly === true && saveTimer) return;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(flushSettings, 250);
+  saveTimer = setTimeout(writeSettingsInBackground, progressOnly === true ? 3000 : 250);
 }
 
 function isPlaybackGuest(sender) {
@@ -1141,7 +1172,10 @@ function createWindow(tuckLauncher = false) {
   });
   win.on('closed', () => {
     win = null;
-    if (libraryPlayer) publishLibrary();
+    if (libraryPlayer) {
+      persist();
+      publishLibrary();
+    }
     libraryPlayer = null;
     lastBearingStats = null; // 健康度属于「当前这次识别」，浮窗关了不该显示旧数字
     cancelTemporarySpeed();
@@ -1157,6 +1191,9 @@ function createWindow(tuckLauncher = false) {
     // 主窗关了，叠加层 / 字幕层 / 弹幕层都不能独自留下，
     // 否则 window-all-closed 不触发、进程退不掉
     if (overlayWin && !overlayWin.isDestroyed()) overlayWin.destroy();
+    clearTimeout(alertHideTimer);
+    if (!alertPlacing && alertWin && !alertWin.isDestroyed()) alertWin.destroy();
+    clearTimeout(ratioEnforceTimer);
     destroySubtitleWindow();
     destroyDanmakuWindow();
     notifyFloatState();
@@ -2900,7 +2937,10 @@ function createConsole() {
   consoleWin.on('minimize', () => setTimeout(() => hookHotkeys.rearm(), 1000));
   consoleWin.on('restore', () => hookHotkeys.rearm());
 
-  consoleWin.on('show', () => { launcherHiddenForPlayback = null; });
+  consoleWin.on('show', () => {
+    launcherHiddenForPlayback = null;
+    if (libraryDirty) publishLibrary();
+  });
   consoleWin.once('ready-to-show', () => {
     consoleWin.show();
     sandboxGuard.startupComplete();
@@ -4964,7 +5004,16 @@ async function resolveInput(text) {
   return { ok: true, id, p: pm ? Number(pm[1]) : 1 };
 }
 
-async function fetchVideoInfo(id) {
+const videoRequests = new Map();
+function fetchVideoInfo(id) {
+  if (!videoRequests.has(id)) {
+    const request = readVideoInfo(id).finally(() => videoRequests.delete(id));
+    videoRequests.set(id, request);
+  }
+  return videoRequests.get(id);
+}
+
+async function readVideoInfo(id) {
   const q = id.startsWith('av') ? `aid=${id.slice(2)}` : `bvid=${id}`;
   try {
     const res = await biliFetch(`https://api.bilibili.com/x/web-interface/view?${q}`);
@@ -5093,8 +5142,11 @@ let libraryPlayer = null;
 let pendingLibraryOpen = null;
 let browserBridge = null;
 let lastLibraryNotice = 0;
+let libraryDirty = false;
 
 function publishLibrary() {
+  libraryDirty = !consoleWin?.isVisible();
+  if (libraryDirty) return;
   sendTo(consoleWin, 'library:changed', { items: settings.watchLibrary, categories: settings.libraryCategories });
 }
 
@@ -5114,13 +5166,139 @@ function openLibraryVideo(request) {
   createWindow(true);
 }
 
-async function addLibraryVideo(text, categoryId) {
+let clipboardWatchTimer;
+let clipboardHelper;
+let pendingClipboard = false;
+let clipboardPromptActive = false;
+
+function askClipboardCategory(parent, data) {
+  const token = randomBytes(16).toString('hex');
+  const pinned = parent.isAlwaysOnTop();
+  return new Promise((resolve) => {
+    function finish(category) {
+      ipcMain.removeListener('clipboard:answer', answer);
+      for (const event of ['hide', 'minimize', 'closed']) parent.removeListener(event, cancel);
+      if (!parent.isDestroyed()) {
+        if (!pinned) parent.setAlwaysOnTop(false);
+        sendTo(parent, 'clipboard:guide', null);
+      }
+      resolve(category);
+    }
+    function cancel() { finish(null); }
+    function answer(event, key, category) {
+      if (key !== token || !updateSender(event)) return;
+      if (!category) return cancel();
+      if (category.name) {
+        if (!editLibraryCategory(settings.libraryCategories, settings.watchLibrary, { action: 'create', name: category.name })) return cancel();
+        category.id = settings.libraryCategories.at(-1).id;
+      }
+      if (!settings.libraryCategories.some(group => group.id === category.id)) return cancel();
+      finish(category);
+    }
+    ipcMain.on('clipboard:answer', answer);
+    for (const event of ['hide', 'minimize', 'closed']) parent.once(event, cancel);
+    if (!pinned) parent.setAlwaysOnTop(true, 'screen-saver');
+    parent.show();
+    parent.moveTop();
+    parent.focus();
+    sendTo(parent, 'clipboard:guide', { ...data, token });
+  });
+}
+
+async function copiedVideoLink() {
+  const text = await clipboard.readText();
+  if (text.length > 4096) return '';
+  return text.match(/https?:\/\/(?:(?:www\.|m\.)?bilibili\.com\/video\/(?:BV[0-9a-z]{10}|av\d+)(?=[/?#\s]|$)|(?:b23\.tv|bili2233\.cn)\/[0-9a-z]+(?=[/?#\s]|$))[^\s<>"'，。；）】]*/i)?.[0] || '';
+}
+
+function syncClipboardWatch() {
+  clipboardHelper?.stdin.end();
+  clipboardHelper = null;
+  clearInterval(clipboardWatchTimer?.fallback);
+  clipboardWatchTimer = null;
+  if (!settings.watchClipboardLinks) return;
+  const timer = {};
+  clipboardWatchTimer = timer;
+  async function onCopy() {
+    if (timer !== clipboardWatchTimer) return;
+    if (clipboardPromptActive) {
+      pendingClipboard = true;
+      return;
+    }
+    clipboardPromptActive = true;
+    try {
+      const link = await copiedVideoLink();
+      if (timer !== clipboardWatchTimer) return;
+      const ownLink = timer.ownLink;
+      timer.ownLink = null;
+      if (!link || link === ownLink) return;
+      const result = await identifyVideo(link);
+      if (!result || timer !== clipboardWatchTimer) return;
+      showConsoleWindow();
+      const canonical = videoLink(result.id, result.part);
+      let timeout;
+      const info = await Promise.race([
+        fetchVideoInfo(result.id),
+        new Promise(resolve => { timeout = setTimeout(() => resolve({ok: false}), 2000); })
+      ]).finally(() => clearTimeout(timeout));
+      if (timer !== clipboardWatchTimer || !consoleWin || consoleWin.isDestroyed()) return;
+      const id = normalizedId(info.id) || result.id;
+      const existing = settings.watchLibrary.find(item => item.saved && item.id === id);
+      const title = info.title || existing?.title || id;
+      const category = await askClipboardCategory(consoleWin, {
+        cover: info.cover || existing?.cover,
+        page: info.pages?.find(page => page.page === result.part),
+        title, owner: info.owner || existing?.owner, part: result.part, url: canonical,
+        existing: !!existing, categoryId: existing?.categoryId || '', categories: settings.libraryCategories
+      });
+      if (category !== null && timer === clipboardWatchTimer) {
+        const added = await addLibraryVideo(canonical, category.id, info);
+        if (added.ok && category.play) openLibraryVideo({ text: canonical, p: result.part, resume: true });
+      }
+    } catch (error) {
+      console.warn('[clipboard] 检查链接失败', error.message);
+    } finally {
+      clipboardPromptActive = false;
+      if (pendingClipboard) {
+        pendingClipboard = false;
+        void onCopy();
+      }
+    }
+  }
+  function fallback() {
+    if (clipboardWatchTimer !== timer || timer.fallback) return;
+    let previous;
+    async function poll() {
+      const link = await copiedVideoLink().catch(() => undefined);
+      if (link === undefined) return;
+      const changed = previous !== undefined && previous !== link;
+      previous = link;
+      if (changed && link) void onCopy();
+    }
+    void poll();
+    timer.fallback = setInterval(poll, 1000);
+  }
+  const helper = path.join(process.resourcesPath, 'GIFA.Clipboard.exe');
+  if (!fs.existsSync(helper)) return fallback();
+  const child = spawn(helper, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  clipboardHelper = child;
+  child.stdin.on('error', fallback);
+  child.once('error', fallback);
+  child.once('exit', fallback);
+  child.stdout.on('data', () => {
+    clearTimeout(timer.delay);
+    timer.delay = setTimeout(onCopy, 120);
+  });
+}
+
+async function addLibraryVideo(text, categoryId, knownInfo) {
   const identified = await identifyVideo(text);
   if (!identified) return { ok: false, message: '没有识别到 B 站视频链接或 BV/av 号' };
-  const info = await fetchVideoInfo(identified.id);
+  const info = knownInfo || await fetchVideoInfo(identified.id);
   const id = normalizedId(info.ok ? info.id : identified.id) || identified.id;
-  const item = upsertVideo(settings.watchLibrary, { id, part: identified.part, title: info.title, saved: true,
+  const item = upsertVideo(settings.watchLibrary, { id, part: identified.part, title: info.title, saved: true, cover: info.cover, owner: info.owner, pageCount: info.pages?.length,
     categoryId: settings.libraryCategories.some((g) => g.id === categoryId) ? categoryId : undefined });
+  item.addedAt = Date.now();
   persist();
   publishLibrary();
   return { ok: true, item, requestedPart: identified.part };
@@ -5177,11 +5355,20 @@ function registerIpc() {
       return { ok: false, message: '无法打开脚本安装页。请确认本机 32179 端口可用。' };
     }
   });
-  ipcMain.handle('library:add', (event, text, categoryId) =>
-    updateSender(event) ? addLibraryVideo(text === null ? clipboard.readText() : text, categoryId) : { ok: false });
+  ipcMain.handle('library:add', async (event, text, categoryId) =>
+    updateSender(event) ? addLibraryVideo(text === null ? await clipboard.readText() : text, categoryId) : { ok: false });
   ipcMain.handle('library:category', (event, command) => {
     if (!updateSender(event) || !command || typeof command !== 'object') return false;
     if (!editLibraryCategory(settings.libraryCategories, settings.watchLibrary, command)) return false;
+    persist();
+    publishLibrary();
+    return true;
+  });
+  ipcMain.handle('library:completed', (event, id, completed) => {
+    if (!updateSender(event) || typeof completed !== 'boolean') return false;
+    const item = settings.watchLibrary.find(entry => entry.saved && entry.id === id);
+    if (!item) return false;
+    item.completed = completed;
     persist();
     publishLibrary();
     return true;
@@ -5215,11 +5402,41 @@ function registerIpc() {
     publishLibrary();
     return true;
   });
-  ipcMain.handle('library:play', (event, id) => {
+  ipcMain.on('library:menu', (event, id) => {
+    if (!updateSender(event)) return;
+    const item = settings.watchLibrary.find(entry => entry.saved && entry.id === id);
+    if (!item) return;
+    function commit(change) {
+      if (!settings.watchLibrary.includes(item) || !item.saved) return;
+      change();
+      persist();
+      publishLibrary();
+    }
+    Menu.buildFromTemplate([
+      { label: '继续观看', click: () => openLibraryVideo({text: videoLink(id, item.part), p: item.part, resume: true}) },
+      { label: '移动分类', submenu: settings.libraryCategories.map(group => ({
+        label: group.name, type: 'radio', checked: (item.categoryId || '') === group.id,
+        click: () => commit(() => { item.categoryId = group.id; })
+      })) },
+      { label: item.completed ? '取消看完' : '标记看完', click: () => commit(() => { item.completed = !item.completed; }) },
+      { label: '复制链接', click: async () => {
+        const link = videoLink(id, item.part);
+        if (clipboardWatchTimer) clipboardWatchTimer.ownLink = link;
+        try { await clipboard.writeText(link); }
+        catch { if (clipboardWatchTimer) clipboardWatchTimer.ownLink = null; }
+      } },
+      { label: '移出清单', click: () => commit(() => {
+        item.saved = false;
+        if (!item.inHistory) settings.watchLibrary = settings.watchLibrary.filter(entry => entry !== item);
+      }) }
+    ]).popup({ window: consoleWin });
+  });
+  ipcMain.handle('library:play', (event, id, part) => {
     if (!updateSender(event)) return false;
     const item = settings.watchLibrary.find((entry) => entry.id === id);
     if (!item) return false;
-    openLibraryVideo({ text: videoLink(item.id, item.part), p: item.part, resume: true });
+    const p = Number.isInteger(part) && part > 0 && part <= item.pageCount ? part : item.part;
+    openLibraryVideo({ text: videoLink(item.id, p), p, resume: true });
     return true;
   });
   ipcMain.handle('library:player-ready', (event) => {
@@ -5238,12 +5455,16 @@ function registerIpc() {
     if (!item?.watchedAt) return;
     const now = Date.now();
     const changedPart = item.part !== sample.p;
+    const previous = item.positions[sample.p];
+    if (!changedPart && previous?.seconds === Math.floor(sample.seconds) &&
+        previous.duration === Math.ceil(sample.duration)) return;
     upsertVideo(settings.watchLibrary, { id: item.id, part: sample.p, title: settings.lastTitle,
       watchedAt: item.watchedAt, seconds: sample.seconds, duration: sample.duration });
-    persist();
+    persist(!changedPart);
     if (changedPart || now - lastLibraryNotice >= 2000) {
       lastLibraryNotice = now;
-      publishLibrary();
+      if (consoleWin?.isVisible()) sendTo(consoleWin, 'library:progress', { id: item.id, part: item.part, position: item.positions[item.part] });
+      else libraryDirty = true;
     }
   });
 
@@ -5301,13 +5522,8 @@ function registerIpc() {
     return true;
   });
 
-  ipcMain.handle('app:boot', async () => {
-    const nav = await fetchNav();
-    console.log(
-      '[bili] 登录态：',
-      nav.loggedIn ? `已登录 ${nav.uname}${nav.vip ? '（大会员）' : ''}` : '未登录',
-      nav.ok ? '' : `接口异常 ${nav.message || ''}`
-    );
+  ipcMain.handle('app:elevation', () => isElevated());
+  ipcMain.handle('app:boot', () => {
     return {
       settings,
       floatState: floatState(),
@@ -5319,7 +5535,6 @@ function registerIpc() {
       gamepadModels: gamepadDeviceModels(),
       failedHotkeys,
       initialUrl: OPEN_ARG,
-      nav,
       // 框选圆环的出厂初值。**不进标定列表**，只用来决定第一次打开标定时圆环落在哪，
       // 免得一打开就偏到画面外、用户点「完成」直接存下一个错区域。
       webviewPreload: pathToFileURL(path.join(__dirname, 'webview-preload.js')).href,
@@ -5329,7 +5544,7 @@ function registerIpc() {
       // 否则热键不响应时只能靠猜
       hookRunning: hookHotkeys.isRunning(),
       // 没提权时游戏内热键必然收不到（UIPI），界面要直说，别让用户怀疑程序坏了
-      elevated: isElevated(),
+      elevated: cachedElevated,
       // 让启动器能显示「设置和登录态存在哪」，绿色版就是 exe 同级的 data\
       dataDir: app.getPath('userData'),
       portable: installMode === 'portable',
@@ -5341,10 +5556,10 @@ function registerIpc() {
 
   /* ---- 提权重启：游戏内热键要管理员身份才行（UIPI），由用户按需触发 ---- */
   ipcMain.handle('app:relaunch-elevated', async () => {
-    if (isElevated()) return { ok: false, reason: 'already-elevated' };
+    if (await isElevated()) return { ok: false, reason: 'already-elevated' };
     // 先让出单实例锁：提权后的新进程启动时会申请它。不让出的话新进程会立刻自杀，
     // 而这边也已经退出 —— 用户看到的现象就是「点了按钮，程序直接消失」。
-    if (saveTimer) flushSettings();
+    if (saveTimer || settingsWrite) flushSettings(true);
     const hadLock = app.hasSingleInstanceLock();
     stopGamepadPoller();
     handleGamepadFrame(null);
@@ -6075,6 +6290,10 @@ function registerIpc() {
       // 关掉绿弧时访客页会跳过扇形识别，配置要立刻重发一次
       broadcast('settings:changed', settings);
     }
+    if (typeof patch.watchClipboardLinks === 'boolean' && settings.watchClipboardLinks !== patch.watchClipboardLinks) {
+      settings.watchClipboardLinks = patch.watchClipboardLinks;
+      syncClipboardWatch();
+    }
     if (patch.tuckLauncherDuringPlayback !== undefined) {
       settings.tuckLauncherDuringPlayback = patch.tuckLauncherDuringPlayback === true;
     }
@@ -6339,7 +6558,7 @@ function registerIpc() {
       pageCount: pages.length || (sameVideo ? settings.lastPageCount : 0)
     });
     settings.watchLibrary ??= [];
-    upsertVideo(settings.watchLibrary, { id, part: p, title: settings.lastTitle,
+    upsertVideo(settings.watchLibrary, { id, part: p, title: settings.lastTitle, cover, owner: info.owner, pageCount: pages.length,
       watchedAt: settings.lastWatchedAt, inHistory: true });
     persist();
     publishLibrary();
@@ -6445,7 +6664,7 @@ async function registerUpdates() {
       return result.response === 1;
     },
     async prepareInstall({ manifestPath, artifactPath }) {
-      if (!isElevated()) throw new Error('请以管理员身份运行 GIFA，再安装更新。');
+      if (!await isElevated()) throw new Error('请以管理员身份运行 GIFA，再安装更新。');
       if (updater.mode === 'installed' && fs.existsSync(path.join(directory, 'data'))) {
         throw new Error('安装目录仍有旧绿色版的 data，请先将它备份并迁出，再安装更新。');
       }
@@ -6493,14 +6712,20 @@ async function registerUpdates() {
       return updates.snapshot();
     }
   };
-  for (const [action, handle] of Object.entries(actions)) {
-    ipcMain.handle('update:' + action, (event, value) => {
+  installExitHook(app, updates);
+  return actions;
+}
+
+function registerUpdateHandlers(updateReady) {
+  for (const action of ['status', 'auto-mode', 'check', 'download', 'cancel', 'install', 'open-releases']) {
+    ipcMain.handle('update:' + action, async (event, value) => {
       if (!updateSender(event)) throw new Error('无权使用更新服务');
-      return handle(value);
+      const actions = await updateReady;
+      if (!actions) throw new Error('更新服务初始化失败，请重启后重试。');
+      if (!updateSender(event)) throw new Error('无权使用更新服务');
+      return actions[action](value);
     });
   }
-
-  installExitHook(app, updates);
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -6579,14 +6804,20 @@ if (!gotLock) {
     }
 
     registerIpc();
-    await registerUpdates();
+    const updateReady = registerUpdates().catch((error) => {
+      console.warn('[update] 初始化失败：', error.message);
+    });
+    registerUpdateHandlers(updateReady);
+    syncClipboardWatch();
     createTray(); // 先建托盘：启动器被收进托盘后还要有个入口能叫回来
     // 上游：沉浸模式下显示环境变了要重新贴合视频比例
     for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
       screen.on(event, fitImmersionWindow);
     }
     createConsole();
-    if (settings.autoCheckUpdates === true) void updates.check();
+    void updateReady.then(() => {
+      if (settings.autoCheckUpdates === true) void updates?.check();
+    });
     registerHotkeys();
     // Windows 手柄输入由独立子进程处理，关闭手柄快捷键时无需启动它。
     if (settings.gamepad.enabled) gamepad.start(handleGamepadFrame);
@@ -6703,11 +6934,13 @@ if (!gotLock) {
   app.on('before-quit', () => { launcherHiddenForPlayback = null; });
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {
+    clipboardWatchTimer = null;
+    clipboardHelper?.stdin.end();
     browserBridge?.then((bridge) => bridge?.close(), () => {});
     destroyTray();
     clearInterval(hoverTimer);
     cancelTemporarySpeed();
-    if (saveTimer) flushSettings();
+    if (saveTimer || settingsWrite) flushSettings(true);
     stopGamepadPoller();
     try {
       hookHotkeys.apply({}, null); // 清空映射并停止钩子

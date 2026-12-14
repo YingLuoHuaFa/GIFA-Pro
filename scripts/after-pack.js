@@ -59,5 +59,10 @@ module.exports = async function afterPack({ appOutDir, electronPlatformName }) {
   const resources = path.resolve(appOutDir, 'resources');
   compileGamepadHelper(gamepadHelperPath(resources));
   buildUpdateHelper(resources);
+  const compiler = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  require('node:child_process').execFileSync(compiler, [
+    '/nologo', '/target:exe', '/optimize+', '/reference:System.Windows.Forms.dll',
+    '/out:' + path.join(resources, 'GIFA.Clipboard.exe'), path.resolve(__dirname, '../native/ClipboardListener.cs')
+  ], { windowsHide: true });
 };
 module.exports.organizeWindowsResources = organizeWindowsResources;

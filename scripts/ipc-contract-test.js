@@ -152,7 +152,8 @@ check('preload 调用的每个 invoke 通道主进程都有 handle', () => {
    *   ipcMain.handle('update:' + action, ...)
    * 静态正则抓不到这种拼接，这里把前缀连同 actions 表一起识别。 */
   if (/ipcMain\.handle\('update:'\s*\+\s*action/.test(main)) {
-    for (const name of ['status', 'check', 'download', 'cancel', 'install', 'open-releases']) {
+    const registered = /for \(const action of \[([^\]]+)\]\)/.exec(main)?.[1] || '';
+    for (const [, name] of registered.matchAll(/'([^']+)'/g)) {
       handlers.add('update:' + name);
     }
   }

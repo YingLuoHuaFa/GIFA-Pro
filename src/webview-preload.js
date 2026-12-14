@@ -2095,7 +2095,12 @@ function startBearingLoop() {
   } else {
     // 老内核兜底：50ms，比旧版 110ms 快一倍
     BEARING.loopKind = 'timer';
-    BEARING.timer = setInterval(tickBearing, 50);
+    let lastPausedTime;
+    BEARING.timer = setInterval(() => {
+      if (v.paused && v.currentTime === lastPausedTime && !BEARING.centerPending) return;
+      lastPausedTime = v.paused ? v.currentTime : undefined;
+      tickBearing();
+    }, 50);
   }
 
   /* 守护：B 站切换分 P 时可能整个换掉 <video>，换了就重挂循环。

@@ -296,6 +296,7 @@ function createHarness(options = {}) {
     ensureOverlayVisible() {},
     pushRadarConfig() {},
     pushDanmakuConfig() {},
+    alertHideTimer: null, alertPlacing: false, alertWin: null, ratioEnforceTimer: null,
     destroySubtitleWindow() {},
     destroyDanmakuWindow() {},
     destroyAlertWindow() {},
@@ -341,6 +342,9 @@ function createHarness(options = {}) {
     'let playbackToken = 0;',
     'let playbackGate = 0;',
     'let saveTimer = null;',
+    'let settingsWrite = null;',
+    // The virtual clock verifies debounce and the saved values synchronously.
+    'function writeSettingsInBackground() { return flushSettings(); }',
     'let holdSpeedActive = false;',
     'const holdSpeedSources = new Set();',
     'let immersion = false;',
@@ -443,7 +447,7 @@ function assertNoPersistence(harness) {
   const saving = harness.clock
     .pending()
     .filter((timer) => !timer.repeat)
-    .filter((timer) => /flushSettings|persist/.test(String(timer.callback)));
+    .filter((timer) => /writeSettingsInBackground|persist/.test(String(timer.callback)));
   assert.equal(saving.length, 0, '临时操作不得排队保存设置');
 }
 

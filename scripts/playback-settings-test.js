@@ -121,6 +121,8 @@ function createHarness(options = {}) {
   let heldCancellations = 0;
   const context = vm.createContext({
     browserBridge: null,
+    clipboardWatchTimer: null,
+    clipboardHelper: null,
     fs,
     path,
     structuredClone,
@@ -163,6 +165,9 @@ function createHarness(options = {}) {
     ...['DEFAULT_HOTKEYS', 'HOLD_PLAYBACK_RATES', 'DEFAULT_SETTINGS'].map((name) => extractConstant(mainSource, name)),
     'let settings = structuredClone(DEFAULT_SETTINGS);',
     'let saveTimer = null;',
+    'let settingsWrite = null;',
+    // The virtual clock verifies debounce and the saved values synchronously.
+    'function writeSettingsInBackground() { return flushSettings(); }',
     'let win = null;',
     'let playbackGuest = null;',
     'let playbackToken = 0;',

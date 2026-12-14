@@ -167,6 +167,7 @@ async function createApp(playbackCompatibility = true) {
   window.api = {
     libraryPosition: (position) => positions.push({ ...position }),
     libraryPlayerReady: async () => null,
+    nav: async () => ({ ok: false }),
     boot: async () => ({
       playbackCompatibility,
       settings: { bearing: { enabled: false, activeLayoutId: 'default', layouts: [{ id: 'default', name: 'Default' }] } }
@@ -518,7 +519,8 @@ test('superseded metadata cannot overwrite the newer part in main process settin
       on: (channel, callback) => listeners.set(channel, callback),
       handle: (channel, handler) => handlers.set(channel, handler)
     },
-    consoleWin: {},
+    consoleWin: { isVisible: () => false },
+    libraryDirty: false,
     dialog: { showMessageBox: async () => ({ response: clearResponse }) },
     updateSender: (event) => event.console === true,
     libraryPlayerSender: (event) => event.player === true,

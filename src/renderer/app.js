@@ -117,9 +117,11 @@ async function init() {
 
   document.body.classList.add('ui');
 
-  if (state.boot.nav?.ok && !state.boot.nav.loggedIn) {
-    setTimeout(() => toast('未登录：部分视频只能看预览。点 ⚙ 打开启动器，在那边登录即可', 5200), 1200);
-  }
+  void window.api.nav().then((nav) => {
+    if (nav?.ok && !nav.loggedIn) {
+      setTimeout(() => toast('未登录：部分视频只能看预览。点 ⚙ 打开启动器，在那边登录即可', 5200), 1200);
+    }
+  }, () => {});
 
   if (state.boot.failedHotkeys && state.boot.failedHotkeys.length) {
     const names = state.boot.failedHotkeys.map((f) => prettify(f.accelerator)).join('、');

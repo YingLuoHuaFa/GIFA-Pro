@@ -4,11 +4,17 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   boot: () => ipcRenderer.invoke('app:boot'),
+  onClipboardGuide: callback => ipcRenderer.on('clipboard:guide', (_, data) => callback(data)),
+  answerClipboardGuide: (token, category) => ipcRenderer.send('clipboard:answer', token, category),
   libraryAdd: (text, categoryId) => ipcRenderer.invoke('library:add', text, categoryId),
   libraryCategory: (command) => ipcRenderer.invoke('library:category', command),
+  libraryCompleted: (id, done) => ipcRenderer.invoke('library:completed', id, done),
   libraryRemove: (id) => ipcRenderer.invoke('library:remove', id),
   libraryClearHistory: () => ipcRenderer.invoke('library:clear-history'),
-  libraryPlay: (id) => ipcRenderer.invoke('library:play', id),
+  elevation: () => ipcRenderer.invoke('app:elevation'),
+  guideMenu: id => ipcRenderer.send('library:menu', id),
+  onGuideProgress: callback => ipcRenderer.on('library:progress', (_, data) => callback(data)),
+  libraryPlay: (id, part) => ipcRenderer.invoke('library:play', id, part),
   libraryPlayerReady: () => ipcRenderer.invoke('library:player-ready'),
   libraryPosition: (sample) => ipcRenderer.send('library:position', sample),
   onLibraryChanged: (cb) => ipcRenderer.on('library:changed', (_e, items) => cb(items)),
