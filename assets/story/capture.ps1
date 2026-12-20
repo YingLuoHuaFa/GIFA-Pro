@@ -20,6 +20,15 @@ while ($true) {
   if ($null -eq $cmd) { break }
   # 命令可以是 "CAP"（整块 ROI）或 "CAP x y w h"（相对整块的比例子区域）
   $parts = $cmd.Trim().Split(' ')
+  # Focus-only checks share the helper, without copying screen pixels.
+  if ($parts[0] -eq 'FOCUS') {
+    $game = [GifaCap]::FindByTitle($needle)
+    if ($game -eq [IntPtr]::Zero) { $game = [GifaCap]::FindByTitle('Genshin Impact') }
+    if ($game -eq [IntPtr]::Zero) { Write-Result 'FOCUS:none' }
+    elseif ($game -eq [GifaCap]::Foreground()) { Write-Result 'FOCUS:active' }
+    else { Write-Result 'FOCUS:away' }
+    continue
+  }
   if ($parts[0] -ne 'CAP') {
     Write-Result 'NONE:bad-cmd'
     continue

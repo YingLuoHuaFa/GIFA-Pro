@@ -32,6 +32,17 @@ function copySquare(src, x, y, size) {
   return { data, width: size, height: size };
 }
 
+test('低清小箭头可以复核方向，圆点和方块不应成为方向', () => {
+  const sample = shape => {
+    const img = image(64, 64, (x, y) => shape(x - 32, y - 32) ? [15, 200, 230, 255] : [0, 0, 0, 255]);
+    return api.analyzeArrowWithRecovery(img, 64, 1);
+  };
+  const arrow = sample((x, y) => x >= -7 && x <= 7 && Math.abs(y) <= 0.52 * (8 - x));
+  assert.ok(arrow.valid && arrow.cyans < 120 && Math.abs(arrow.angle) < 10);
+  assert.equal(sample((x, y) => Math.abs(x) < 6 && Math.abs(y) < 6).valid, false);
+  assert.equal(sample((x, y) => x * x + y * y < 49).valid, false);
+});
+
 function sortedP99(img, step) {
   const scores = [];
   const stride = Math.max(step, 4);

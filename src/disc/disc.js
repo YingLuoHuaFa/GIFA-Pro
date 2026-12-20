@@ -29,13 +29,16 @@ function draw() {
     height: window.innerHeight,
     highlight: state.highlight,
     labels: state.labels,
+    hint: state.placing ? '拖动摆放' : undefined,
     hold: state.hold
   });
 }
 
 window.discApi.onState((payload) => {
   if (!payload) return;
+  document.body.classList.toggle('placing', !!payload.placing);
   state = {
+    placing: !!payload.placing,
     highlight: typeof payload.highlight === 'string' ? payload.highlight : '',
     labels: payload.labels && typeof payload.labels === 'object' ? payload.labels : state.labels,
     hold: !!payload.hold

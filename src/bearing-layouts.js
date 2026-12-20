@@ -19,8 +19,17 @@ const PANGOLIN_LAYOUT = Object.freeze({
   centered: true,
   revision: 0
 });
+// 汉卿导航攻略中的放大地图，普通游戏 UI 和过场可能采用不同尺寸。
+const HANQING_LAYOUT = Object.freeze({
+  id: 'hanqing',
+  name: '汉卿导航 · 放大地图',
+  roi: Object.freeze({ cx: 250 / 1920, cy: 248 / 1080, r: 222 / 1920 }),
+  builtIn: true,
+  centered: true,
+  revision: 0
+});
 const DEFAULT_BEARING_LAYOUTS = Object.freeze({
-  layouts: Object.freeze([BUILTIN_LAYOUT, PANGOLIN_LAYOUT]),
+  layouts: Object.freeze([BUILTIN_LAYOUT, PANGOLIN_LAYOUT, HANQING_LAYOUT]),
   defaultLayoutId: BUILTIN_LAYOUT_ID,
   activeLayoutId: BUILTIN_LAYOUT_ID
 });

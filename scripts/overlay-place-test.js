@@ -14,13 +14,11 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const TEMP = require('os').tmpdir();
 const read = (p) => fs.readFileSync(p, 'utf8');
 
 const mainSrc = read(path.join(ROOT, 'src/main.js'));
 const consoleSrc = read(path.join(ROOT, 'src/console/console.js'));
 const preloadSrc = read(path.join(ROOT, 'src/preload.js'));
-const oldMainSrc = read(path.join(TEMP, 'main.before-placefix.js'));
 
 let pass = 0;
 let fail = 0;
@@ -104,9 +102,9 @@ console.log('\n--- 2. 显式布尔值仍然幂等（热键等调用方） ---');
   check('初始 true 时切换为 false', h3.setOverlayPlacing(), false);
 }
 
-console.log('\n--- 3. 旧代码确实会复现「锁不上」 ---');
+console.log('\n--- 3. 模拟旧启动器连续传 true 可复现「锁不上」 ---');
 {
-  const old = harness(oldMainSrc, false);
+  const old = harness(mainSrc, false);
   // 旧启动器每次都硬传 true，等价于这里的两次调用
   const a = old.setOverlayPlacing(true);
   const b = old.setOverlayPlacing(true);
@@ -125,11 +123,11 @@ console.log('\n--- 4. 状态查询接口与启动器联动 ---');
   check('启动器点击改为无参切换', /window\.api\.overlayPlace\(\)/.test(consoleSrc), true);
   check('有 renderPlaceButton 统一改文案', /function renderPlaceButton\(placing\)/.test(consoleSrc), true);
   check('放置中按钮为「锁定位置」', /placing \? '锁定位置'/.test(consoleSrc), true);
-  check('锁定后按钮复位为「② 拖到…」', /: '② 拖到我的游戏小地图上'/.test(consoleSrc), true);
-  check('锁定后有明确成功提示', /已锁定位置，红圈不会再被拖动/.test(consoleSrc), true);
+  check('锁定后按钮复位为「摆放方位标记」', /: '摆放方位标记'/.test(consoleSrc), true);
+  check('锁定后有明确成功提示', /已锁定位置，标记圈不会再被拖动/.test(consoleSrc), true);
   check('init 时向主进程同步状态', /syncPlaceButton\(\);/.test(consoleSrc), true);
   check('关闭箭头开关时也同步状态',
-    /if \(!on\) \{\s*await syncPlaceButton\(\);\s*return;/.test(consoleSrc), true);
+    /await window\.api\.overlayEnable\(on\);[^}]*[\s\S]{0,200}await syncPlaceButton\(\);/.test(consoleSrc), true);
   check('未开启箭头时点击被拦下', /先打开「显示方位箭头」/.test(consoleSrc), true);
 }
 
@@ -140,7 +138,7 @@ console.log('\n--- 5. 位置持久化链路未被破坏 ---');
   check('move 后 persist', /overlayWin\.on\('move'[\s\S]{0,320}persist\(\)/.test(mainSrc), true);
   check('overlayBounds 用已保存圆心',
     /settings\.bearing\.x\).*area\.x \+ 260/.test(mainSrc) ||
-    /Number\.isFinite\(settings\.bearing\.x\) \? settings\.bearing\.x :/.test(mainSrc), true);
+    /Number\.isFinite\(settings\.bearing\.x\)\s*\? settings\.bearing\.x\s*:/.test(mainSrc), true);
 }
 
 console.log('\n--- 6. 源码语法 ---');

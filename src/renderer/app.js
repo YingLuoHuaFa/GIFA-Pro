@@ -33,10 +33,10 @@ let wv = null;
 /** B 站视频页 URL 读 ?p=（1 起）；读不到返回 0 */
 function partFromUrl(u) {
   const s = String(u || '');
-  const m = /[?&](?:p|page)=(\d+)/.exec(s);
+  const m = /[?&](?:p|page)=([^&#]*)/.exec(s);
   if (m) {
-    const n = Number(m[1]);
-    return Number.isFinite(n) && n > 0 ? n : 0;
+    const n = /^\d+$/.test(m[1]) ? Number(m[1]) : 0;
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
   }
   // 第一 P 的地址通常就是 /video/BVxxx/ 不带 p 参数。
   // 以前这里返回 0，从 P2 自动回到 P1 时下拉框和弹幕都不会跟着退。
@@ -101,6 +101,7 @@ async function init() {
   const s = state.boot.settings;
 
   state.pages = [];
+  state.storyHidden = !!state.boot.storyHidden;
   applyImmersionState(!!(state.boot.floatState && state.boot.floatState.immersion));
 
   // 魔改扩展：按设置初始化 16:9 锁定按钮的状态
@@ -130,7 +131,7 @@ async function init() {
 
   const requested = await window.api.libraryPlayerReady();
   if (requested) {
-    loadVideo(requested.text, requested.p, true, requested.resume);
+    loadVideo(requested.text, requested.p, true, requested.resume, requested.startAt);
   } else if (state.boot.initialUrl) {
     loadVideo(state.boot.initialUrl, undefined, true);
   } else if (s.lastText) {
@@ -220,6 +221,8 @@ function createWebview(load) {
     if (!active()) return;
     load.documentReady = true;
     state.guestReady = true;
+    showSectionLoop();
+    syncResumeControl();
     sendPlayer({ cmd: 'ping' });
     sendPlayer({ cmd: 'clean', on: true });
     syncBearingToGuest();
@@ -236,6 +239,7 @@ function createWebview(load) {
     const payload = event.args?.[0];
     switch (event.channel) {
       case 'state': applyState(payload); break;
+      case 'section-loop': showSectionLoop(payload); break;
       case 'want-window-fullscreen': window.api.action('fullscreen', !!payload); break;
       case 'bearing': onGuestBearing(payload); break;
       case 'bearing-autocenter': onGuestAutoCenter(payload); break;
@@ -326,6 +330,37 @@ function createWebview(load) {
 }
 
 
+function showSectionLoop({ start, end, duration, reason } = {}) {
+  const button = $('btnLoop');
+  const range = $('loopRange');
+  const a = Number.isFinite(start);
+  const b = a && Number.isFinite(end);
+  button.textContent = b ? 'A↔B' : a ? 'B' : 'A–B';
+  button.classList.toggle('active', a);
+  const label = b ? '循环 ' + fmt(start) + ' – ' + fmt(end) + ' · 点击取消'
+    : a ? 'A 点 ' + fmt(start) + ' · 点击设置 B 点' : '设置 A 点，开始选择循环区间';
+  button.title = label + ' · 右键清除';
+  button.setAttribute('aria-label', label);
+  range.hidden = !a;
+  if (a && duration > 0) {
+    range.style.left = start / duration * 100 + '%';
+    range.style.width = b ? (end - start) / duration * 100 + '%' : '0';
+  }
+  if (a || reason) wakeUi();
+  if (reason) toast(reason);
+  else if (a) toast(b ? '循环播放 ' + fmt(start) + ' – ' + fmt(end) : 'A 点 ' + fmt(start) + ' · 再按一次设置 B 点');
+}
+
+function markSectionLoop() {
+  if (!state.video.ready || state.pendingLoad || state.video.mediaError) return toast('请等待视频加载完成');
+  sendPlayer({ cmd: 'section-loop' });
+}
+
+function syncResumeControl() {
+  const { pauseRewind, longPauseRewind } = state.boot.settings;
+  sendPlayer({ cmd: 'resume-control', pauseRewind, longPauseRewind });
+}
+
 function sendPlayer(msg) {
   if (!wv) return;
   if (!state.guestReady) {
@@ -412,6 +447,8 @@ function syncBearingToGuest(extra) {
     autoCenter: !!layout && !layout.centered,
     // 视觉绿弧：之前没传，访客页一直是默认的 false，所以绿弧永远不画
     greenArc: state.boot.settings.enableVisionGreenArc === true,
+    rate: state.boot.settings.markerStyle?.rate || 'auto',
+    storyHidden: !!state.storyHidden,
     ...(extra || {})
   };
   /* 发出去的是「能不能启动识别」的全部依据：
@@ -436,7 +473,7 @@ let layoutHintTimer = null;
 let layoutHinted = false;
 
 function resetLayoutHint() {
-  clearTimeout(layoutHintTimer);
+  clearInterval(layoutHintTimer);
   layoutHintTimer = null;
   layoutHinted = false;
 }
@@ -448,12 +485,16 @@ function onGuestBearing(payload) {
   if (payload.clear || hasAngle || hasView || payload.mapMissing === false) {
     resetLayoutHint();
   } else if (payload.mapMissing && !layoutHinted && !layoutHintTimer) {
-    layoutHintTimer = setTimeout(() => {
+    // 统计实际播放时间，暂停和剧情不计入连续失配。
+    let seconds = 0;
+    layoutHintTimer = setInterval(() => {
+      if (!matchesCurrentLayout(payload) || !state.boot.settings.bearing.enabled) return resetLayoutHint();
+      if (!state.video.playing || state.storyHidden || ++seconds < 7) return;
+      clearInterval(layoutHintTimer);
       layoutHintTimer = null;
-      if (!state.video.playing || !matchesCurrentLayout(payload)) return;
       layoutHinted = true;
-      toast('当前布局找不到小地图，可到「方位标定」切换或新增布局', 6500);
-    }, 7000);
+      toast('「' + (currentLayout()?.name || '当前布局') + '」找不到小地图，请在「方位标定」切换或校准布局', 6500);
+    }, 1000);
   }
   window.api.bearing({
     layoutId: payload.layoutId,
@@ -687,14 +728,14 @@ function savePlaybackPreference(patch) {
 
 /* ------------------------------------------------------------------ 载入 */
 
-async function loadVideo(text, part, autoplay, resume = false) {
+async function loadVideo(text, part, autoplay, resume = false, startAt) {
   const t = String(text || '').trim();
   if (!t) {
     toast('先粘贴一个视频链接');
     return;
   }
 
-  const load = { text: t, part, autoplay, resume };
+  const load = { text: t, part, autoplay, resume, startAt };
   state.pendingLoad = load;
   if (!wv) showPlaceholder('正在读取视频信息…');
 
@@ -721,7 +762,11 @@ async function loadVideo(text, part, autoplay, resume = false) {
   resetLayoutHint();
   window.api.bearing({ clear: true });
   load.url = res.url;
-  load.resumeSeconds = resume ? res.resumeSeconds || 0 : 0;
+  const savedPosition = resume ? res.resumeSeconds || 0 : 0;
+  if (startAt == null && savedPosition > 0 && state.boot.settings.reopenRewind) {
+    load.startAt = Math.max(0, savedPosition - state.boot.settings.reopenRewind);
+  }
+  load.resumeSeconds = load.startAt ?? savedPosition;
   state.id = res.id;
   state.p = res.p;
   state.pages = res.pages || [];
@@ -758,7 +803,7 @@ function retryPlayback() {
   const load = state.load;
   if (!load?.failed || state.pendingLoad) return;
   if (!load.url) {
-    loadVideo(load.text, load.part, load.autoplay, load.resume);
+    loadVideo(load.text, load.part, load.autoplay, load.resume, load.startAt);
     return;
   }
   if (load.offerCompatibility) state.compatible = true;
@@ -839,12 +884,26 @@ function applyState(v) {
   if (v.title && v.title !== '哔哩哔哩') $('videoTitle').textContent = v.title;
 }
 
+async function bookmarkCurrentPoint() {
+  const video = state.video;
+  if (state.pendingLoad || !video.ready || video.mediaError || !video.vid ||
+      video.vid.toLowerCase() !== String(state.id).toLowerCase() || (Number(video.p) || 1) !== state.p) {
+    return toast('请等视频加载完成后再添加书签');
+  }
+  const part = state.p;
+  const seconds = Math.floor(video.current);
+  const saved = await window.api.libraryBookmark({
+    action: 'add', video: state.id, part, seconds, duration: video.duration
+  }).catch(() => false);
+  toast(saved ? '书签已保存 · P' + part + ' · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '书签保存失败');
+}
+
 function recordLibraryPosition(load, video) {
   const reportedPart = Number(video.p) || 1; // B 站的 P1 链接可能省略 p 参数。
   if (!window.api.libraryPosition || !video.ready || video.mediaError ||
       !video.vid || video.vid.toLowerCase() !== String(state.id).toLowerCase() ||
       reportedPart !== state.p || video.duration <= 0) return;
-  if (load.resumeSeconds > 0 && !load.resumeAttempted) {
+  if ((load.resumeSeconds > 0 || load.startAt === 0) && !load.resumeAttempted) {
     load.resumeAttempted = true;
     load.resumeUntil = Date.now() + 2500;
     load.resumeTarget = Math.min(load.resumeSeconds, Math.max(0, video.duration - 1));
@@ -922,6 +981,12 @@ function wireUi() {
   $('btnMute').addEventListener('click', () => {
     savePlaybackPreference({ muted: !state.boot.settings.muted });
   });
+  $('btnLoop').addEventListener('click', markSectionLoop);
+  $('btnLoop').addEventListener('contextmenu', event => {
+    event.preventDefault();
+    sendPlayer({ cmd: 'section-loop', clear: true });
+  });
+  $('btnBookmark').addEventListener('click', bookmarkCurrentPoint);
   $('btnSpeed').addEventListener('click', () => window.api.action('cycle-speed'));
   // 魔改扩展：16:9 比例锁定
   $('btnRatio').addEventListener('click', async () => {
@@ -967,10 +1032,13 @@ function wireUi() {
   // 启动器发来的命令：开框选 / 抓一帧 / 换视频
   window.api.onFloatCmd((c) => {
     if (!c) return;
-    if (c.cmd === 'calib' && c.command) openCalib(c.command);
+    if (c.cmd === 'story-state') {
+      state.storyHidden = !!c.hidden;
+      syncBearingToGuest();
+    } else if (c.cmd === 'calib' && c.command) openCalib(c.command);
     else if (c.cmd === 'autocenter') sendPlayer({ cmd: 'autocenter' });
     else if (c.cmd === 'dump') sendPlayer({ cmd: 'bearing', dump: true });
-    else if (c.cmd === 'load' && c.text) loadVideo(c.text, Number(c.p) || undefined, true, c.resume);
+    else if (c.cmd === 'load' && c.text) loadVideo(c.text, Number(c.p) || undefined, true, c.resume, c.startAt);
   });
 
   // 启动器改了设置（方位开关、标记大小、音量等），浮窗这边跟着更新
@@ -991,6 +1059,7 @@ function wireUi() {
     if (!next) return;
     const previous = state.boot.settings.bearing;
     state.boot.settings = next;
+    syncResumeControl();
     if (previous.activeLayoutId !== next.bearing.activeLayoutId || !next.bearing.enabled) resetLayoutHint();
     if (calib.target?.op === 'calibrate' && calib.target.id !== next.bearing.activeLayoutId) closeCalib();
     if (previous.activeLayoutId !== next.bearing.activeLayoutId || previous.enabled !== next.bearing.enabled ||
@@ -1136,7 +1205,7 @@ function wakeUi() {
   clearTimeout(state.uiTimer);
   state.uiTimer = setTimeout(() => {
     if (!state.video.playing || state.seeking || state.drawer) return;
-    if ($('urlbar').matches(':hover') || $('titlebar').matches(':hover')) return;
+    if ($('controls').matches(':hover') || $('urlbar').matches(':hover') || $('titlebar').matches(':hover')) return;
     document.body.classList.remove('ui');
   }, 2600);
 }
@@ -1179,6 +1248,12 @@ function wireHotkeys() {
     switch (action) {
       case 'togglePlay':
         sendPlayer({ cmd: 'toggle' });
+        break;
+      case 'sectionLoop':
+        markSectionLoop();
+        break;
+      case 'bookmark':
+        bookmarkCurrentPoint();
         break;
       case 'seekBack':
         sendPlayer({ cmd: 'seekBy', value: -5 });

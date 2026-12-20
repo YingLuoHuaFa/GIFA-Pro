@@ -6,6 +6,7 @@
  */
 
 const $ = (id) => document.getElementById(id);
+const FOLLOW_OPTIONS = ['pauseRewind', 'longPauseRewind', 'reopenRewind', 'slowPlaybackRate'];
 const HOLD_RATES = [1.25, 1.5, 2, 2.5, 3];
 const GAMEPAD_NAMES = new Map([
   ['xinput', 'Xbox / XInput'],
@@ -106,16 +107,18 @@ async function init() {
 
   let statusTimer;
   const refreshStatus = () => {
-    void pollSubtitleStatus();
-    void pollHealth();
+    if ($('tab-media').checked) void pollSubtitleStatus();
+    if ($('tab-bearing').checked) void pollHealth();
   };
   const syncStatusPolling = () => {
     clearInterval(statusTimer);
-    if (document.hidden) return;
+    if (document.hidden || (!$('tab-media').checked && !$('tab-bearing').checked)) return;
     refreshStatus();
     statusTimer = setInterval(refreshStatus, 1000);
   };
   document.addEventListener('visibilitychange', syncStatusPolling);
+  for (const tab of document.querySelectorAll('.nav-radio')) tab.addEventListener('change', syncStatusPolling);
+  if (state.boot.settingsNotice) toast(state.boot.settingsNotice);
   syncStatusPolling();
 
   $('ver').textContent = 'v' + (state.boot.version || '').replace(/-dev(\d*)$/, 'dev$1');
@@ -145,6 +148,7 @@ async function init() {
 
 
   wireVideo();
+  wireCreators(s.favoriteCreators || []);
   wireWatchLibrary({ items: s.watchLibrary || [], categories: s.libraryCategories || [] });
   wireSettings();
   wireBearing();
@@ -188,6 +192,238 @@ function wireVideo() {
 
 }
 
+function wireCreators(initial) {
+  const dialog = $('creatorDialog');
+  const form = $('creatorForm');
+  const error = $('creatorError');
+  const links = $('creatorLinks');
+  const list = $('creatorList');
+  let creators = initial;
+  const requested = new Set();
+  window.api.onDavCreators?.(items => {
+    creators = items;
+    renderLinks();
+    if (dialog.open) renderManager();
+    for (const item of creators) refreshProfile(item);
+  });
+
+  async function refreshProfile(item) {
+    if ((item.avatar && Date.now() - item.checkedAt < 86400000) || requested.has(item.uid)) return;
+    requested.add(item.uid);
+    const profile = await window.api.creatorProfile(item.uid).catch(() => null);
+    const current = creators.find(entry => entry.uid === item.uid);
+    if (!profile || !current) return;
+    Object.assign(current, { name: profile.name, avatar: profile.avatar, checkedAt: profile.checkedAt });
+    renderLinks();
+    if (dialog.open) renderManager();
+  }
+
+  async function change(command) {
+    const result = await window.api.libraryCreator(command).catch(() => null);
+    if (!result?.creators) {
+      error.textContent = result?.error || '无法更新常用 UP 主';
+      renderManager();
+      return;
+    }
+    creators = result.creators;
+    error.textContent = '';
+    if (command.action === 'add') form.reset();
+    if (command.action === 'remove') requested.delete(command.uid);
+    renderLinks();
+    renderManager();
+    if (command.action === 'add') {
+      $('creatorInput').focus();
+      refreshProfile(creators.at(-1));
+    }
+  }
+
+  function avatar(item, area) {
+    const key = area + ':' + item.avatar;
+    const cached = takeThumbnail(key);
+    const badge = document.createElement('span');
+    badge.className = 'creator-avatar';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = Array.from(item.name)[0];
+    if (item.avatar) {
+      if (cached) {
+        badge.replaceChildren(cached);
+        return badge;
+      }
+      const image = document.createElement('img');
+      image.alt = '';
+      image.referrerPolicy = 'no-referrer';
+      image.onload = () => {
+        image.onload = null;
+        badge.replaceChildren(image);
+        rememberThumbnail(key, image);
+      };
+      image.src = item.avatar + '@64w_64h_1c.webp';
+    }
+    return badge;
+  }
+
+  function renderLinks() {
+    links.replaceChildren();
+    for (const item of creators) {
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'small';
+      const name = document.createElement('span');
+      name.textContent = item.name;
+      link.append(avatar(item, 'link'), name);
+      link.title = item.name + ' · 在浏览器打开 https://space.bilibili.com/' + item.uid;
+      link.onclick = async () => {
+        const opened = await window.api.libraryCreator({ action: 'open', uid: item.uid }).catch(() => false);
+        if (!opened) toast('无法打开 UP 主主页', true);
+      };
+      links.append(link);
+    }
+  }
+
+  function renderManager() {
+    list.replaceChildren();
+    const layouts = state.boot.settings.bearing.layouts;
+    for (const item of creators) {
+      const row = document.createElement('div');
+      const label = document.createElement('span');
+      label.textContent = item.name;
+      label.title = 'UID ' + item.uid;
+      const uid = document.createElement('small');
+      uid.textContent = 'UID ' + item.uid;
+      if (item.name !== uid.textContent) label.append(uid);
+      const select = document.createElement('select');
+      select.className = 'sel';
+      select.setAttribute('aria-label', item.name + ' 的方位布局');
+      select.append(new Option('不自动切换', ''), ...layouts.map(layout => new Option(layout.name, layout.id)));
+      select.value = layouts.some(layout => layout.id === item.layoutId) ? item.layoutId : '';
+      select.onchange = () => change({ action: 'layout', uid: item.uid, id: select.value });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'small ghost';
+      remove.textContent = '移除';
+      remove.setAttribute('aria-label', '移除 ' + item.name);
+      remove.onclick = () => change({ action: 'remove', uid: item.uid });
+      row.append(avatar(item, 'manager'), label, select, remove);
+      list.append(row);
+    }
+  }
+
+  $('creatorManage').onclick = () => {
+    form.reset();
+    error.textContent = '';
+    renderManager();
+    dialog.showModal();
+  };
+  $('creatorClose').onclick = () => dialog.close();
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    change({ action: 'add', input: $('creatorInput').value, name: $('creatorName').value });
+  };
+  renderLinks();
+  // 逐个补全账号，避免同时请求大量个人资料。
+  (async () => {
+    for (const item of initial) await refreshProfile(item);
+  })();
+}
+
+function wireBookmarks(initial) {
+  const dialog = $('bookmarkDialog');
+  const list = $('bookmarkList');
+  const query = $('bookmarkQuery');
+  const pending = $('bookmarkPending');
+  const trigger = $('showBookmarks');
+  let marks = initial;
+  const drafts = new Map();
+
+  async function change(mark, action, note) {
+    const ok = await window.api.libraryBookmark({ action, id: mark.id, note }).catch(() => false);
+    if (!ok) {
+      $('bookmarkHint').textContent = '书签操作失败，请重试';
+      return;
+    }
+    if (action === 'play') dialog.close();
+    if (action === 'edit' || action === 'remove') drafts.delete(mark.id);
+    if (action === 'edit') $('bookmarkHint').textContent = '备注已保存';
+  }
+
+  function render() {
+    const term = query.value.trim().toLowerCase();
+    const rows = marks.filter(mark => (!pending.checked || !mark.done) &&
+      [mark.title, mark.video, mark.note, 'P' + mark.part].some(value => value.toLowerCase().includes(term)));
+    const focus = list.contains(document.activeElement) ? document.activeElement : null;
+    const scroll = list.scrollTop;
+    list.replaceChildren();
+    for (const mark of rows) {
+      const row = document.createElement('form');
+      row.className = 'bookmark-entry';
+      row.classList.toggle('resolved', mark.done);
+      const jump = document.createElement('button');
+      jump.className = 'text-action';
+      jump.type = 'button';
+      jump.textContent = '▶  P' + mark.part + ' · ' + watchClock(mark.seconds);
+      jump.onclick = () => change(mark, 'play');
+      const title = document.createElement('strong');
+      title.textContent = mark.title || mark.video;
+      title.title = title.textContent;
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'small ghost';
+      toggle.textContent = mark.done ? '已解决 ✓' : '标记解决';
+      toggle.onclick = () => change(mark, 'toggle');
+      const note = document.createElement('input');
+      note.type = 'text';
+      note.maxLength = 160;
+      note.dataset.id = mark.id;
+      note.placeholder = '添加备注，例如缺少前置任务';
+      note.setAttribute('aria-label', '书签备注');
+      note.value = drafts.get(mark.id) ?? mark.note;
+      note.oninput = () => drafts.set(mark.id, note.value);
+      const save = document.createElement('button');
+      save.type = 'submit';
+      save.className = 'small';
+      save.textContent = '保存';
+      row.onsubmit = event => {
+        event.preventDefault();
+        change(mark, 'edit', note.value);
+      };
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'small ghost danger';
+      remove.textContent = '删除';
+      remove.onclick = () => {
+        if (window.confirm('确定删除这条书签和备注？')) change(mark, 'remove');
+      };
+      row.append(jump, title, toggle, note, save, remove);
+      list.append(row);
+      if (focus?.dataset.id === mark.id) {
+        note.focus({preventScroll: true});
+        note.setSelectionRange(focus.selectionStart, focus.selectionEnd);
+      }
+    }
+    list.scrollTop = scroll;
+    const hotkey = state.boot.settings.hotkeys.bookmark;
+    $('bookmarkHint').textContent = (!rows.length && marks.length ? '没有匹配的书签。' : '') +
+      '播放时点击浮窗书签按钮' + (hotkey ? '或按 ' + hotkey : '') + ' 记录位置，点击时间跳转。';
+  }
+
+  trigger.onclick = () => {
+    query.value = '';
+    pending.checked = false;
+    render();
+    dialog.showModal();
+  };
+  $('bookmarkClose').onclick = () => dialog.close();
+  query.oninput = render;
+  pending.onchange = render;
+  function update(next) {
+    marks = next;
+    trigger.textContent = '跟跑书签' + (marks.length ? ' · ' + marks.filter(mark => !mark.done).length + ' 未解决' : '');
+    if (dialog.open) render();
+  }
+  update(initial);
+  return update;
+}
+
 function wireWatchLibrary(initial) {
   const input = $('libraryUrl');
   const addButton = $('libraryAdd');
@@ -195,6 +431,7 @@ function wireWatchLibrary(initial) {
   const install = $('btnInstallBrowserScript');
   const clearHistory = $('libraryClearHistory');
   let library = initial;
+  const updateBookmarks = wireBookmarks(state.boot.settings.routeBookmarks || []);
   let renderPending = false;
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !renderPending) return;
@@ -216,13 +453,13 @@ function wireWatchLibrary(initial) {
     entry.positions[part] = position;
     if (document.hidden) { renderPending = true; return; }
     if (switched || $('librarySort').value === 'progress') return renderWatchLibrary(library);
-    const row = document.querySelector('#libraryItems .guide-select[data-id="' + CSS.escape(id) + '"]');
-    if (row && !entry.completed) row.lastElementChild.textContent = guidePercent(entry) + '%';
+    const row = document.querySelector('.guide-select[data-id="' + CSS.escape(id) + '"]');
+    if (row) paintGuideProgress(row, entry);
     if (selectedGuideId === id) {
       updateGuidePosition(entry);
-      const button = $('partGrid').children[part - 1];
-      if (button && !$('partGrid').hidden) {
-        button.classList.toggle('watched', position.seconds >= position.duration * 0.95);
+      if (!$('partGrid').hidden) {
+        const button = $('partGrid').querySelector('button[value="' + part + '"]');
+        if (button && button.classList.contains('watched') !== (position.seconds >= position.duration * 0.95)) renderPartGrid(entry);
       }
     }
     const history = $('libraryHistory');
@@ -239,6 +476,7 @@ function wireWatchLibrary(initial) {
   });
   window.api.onLibraryChanged((next) => {
     library = next;
+    updateBookmarks(next.bookmarks || []);
     if (document.hidden) renderPending = true;
     else renderWatchLibrary(library);
   });
@@ -344,39 +582,91 @@ function fillLibraryCategorySelect(select, categories, selection) {
 
 let selectedGuideId = '';
 
+function guideStats(item) {
+  const count = Math.max(item.pageCount || 1, item.part);
+  let watched = 0;
+  let sum = 0;
+  for (const [part, position] of Object.entries(item.positions)) {
+    if (Number(part) > count || !position.duration) continue;
+    const fraction = position.seconds / position.duration;
+    if (fraction >= 0.95) watched++;
+    sum += fraction >= 0.95 ? 1 : fraction;
+  }
+  const percent = item.completed || watched === count ? 100 : Math.min(99, Math.round(sum * 100 / count));
+  return { count, watched, percent };
+}
+
 function guidePercent(item) {
-  const position = item.positions[item.part];
-  return item.completed ? 100 : position ? Math.min(100, Math.round(position.seconds * 100 / position.duration)) : 0;
+  return guideStats(item).percent;
+}
+
+function paintGuideProgress(button, item) {
+  const { count, watched, percent } = guideStats(item);
+  button.lastElementChild.textContent = item.completed ? '已看完' : percent + '%';
+  button.lastElementChild.title = '已看完 ' + watched + ' / ' + count + ' 集';
+  button.querySelector('progress').value = percent;
 }
 
 function renderPartGrid(item) {
   const trigger = $('guidePart');
   const grid = $('partGrid');
+  const search = $('partSearch');
   const count = Math.max(item.pageCount || 1, item.part);
   const selected = Number(trigger.value);
-  trigger.textContent = 'P' + selected + ' / ' + count + (grid.hidden ? '  ▾' : '  ▴');
+  const title = item.partTitles?.[selected - 1];
+  trigger.textContent = 'P' + selected + ' / ' + count + (title ? ' · ' + title : '') + (grid.hidden ? '  ▾' : '  ▴');
+  trigger.title = title || '选择分 P';
   trigger.setAttribute('aria-expanded', String(!grid.hidden));
+  search.hidden = grid.hidden;
   if (grid.hidden) return;
-  const entries = document.createDocumentFragment();
+  const term = search.value.trim().toLowerCase();
+  const matches = [];
   for (let part = 1; part <= Math.min(count, 3000); part++) {
+    const name = item.partTitles?.[part - 1] || '';
+    if (term && !('p' + part + ' ' + name.toLowerCase()).includes(term)) continue;
+    matches.push(part);
+  }
+  const pageSize = 50;
+  const last = Math.max(0, Math.ceil(matches.length / pageSize) - 1);
+  const page = Math.min(last, Math.max(0, Number(grid.dataset.page)));
+  const entries = document.createDocumentFragment();
+  for (const part of matches.slice(page * pageSize, (page + 1) * pageSize)) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = String(part);
+    const name = item.partTitles?.[part - 1];
     button.value = String(part);
     const progress = item.positions[part];
     const watched = progress?.duration > 0 && progress.seconds >= progress.duration * 0.95;
+    button.textContent = (watched ? '✓ ' : '') + 'P' + part + (name ? ' · ' + name : '');
     button.classList.toggle('watched', watched);
     button.setAttribute('aria-pressed', String(selected === part));
-    button.title = 'P' + part + (watched ? ' · 已看完' : progress ? ' · ' + watchClock(progress.seconds) : ' · 未观看');
+    button.title = button.textContent + (watched ? ' · 已看完' : progress ? ' · ' + watchClock(progress.seconds) : ' · 未观看');
     button.setAttribute('aria-label', button.title);
     entries.append(button);
+  }
+  if (!matches.length) entries.append('没有匹配的分 P');
+  if (last) {
+    const nav = document.createElement('div');
+    for (const step of [-1, 1]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.disabled = page + step < 0 || page + step > last;
+      button.dataset.step = step;
+      button.textContent = step < 0 ? '上一页' : '下一页';
+      nav.append(button);
+      if (step < 0) nav.append((page + 1) + ' / ' + (last + 1));
+    }
+    entries.append(nav);
   }
   grid.replaceChildren(entries);
 }
 
+const requestedDetails = new Set();
+
 function wirePartPicker(item) {
   const trigger = $('guidePart');
   const grid = $('partGrid');
+  const search = $('partSearch');
   if (trigger.dataset.id !== item.id || trigger.dataset.current !== String(item.part)) {
     trigger.dataset.id = item.id;
     trigger.dataset.current = String(item.part);
@@ -384,6 +674,10 @@ function wirePartPicker(item) {
     grid.hidden = true;
   }
   trigger.hidden = (item.pageCount || 1) < 2 && item.part === 1;
+  if (!item.partTitles?.length && !requestedDetails.has(item.id)) {
+    requestedDetails.add(item.id);
+    window.api.libraryDetails(item.id).catch(() => false);
+  }
   function close() {
     grid.hidden = true;
     renderPartGrid(item);
@@ -392,48 +686,99 @@ function wirePartPicker(item) {
   trigger.onclick = () => {
     if (!grid.hidden) return close();
     grid.hidden = false;
+    search.value = '';
+    grid.dataset.page = Math.floor((Number(trigger.value) - 1) / 50);
     renderPartGrid(item);
-    const selected = grid.querySelector('[aria-pressed=true]');
-    if (selected) {
-      grid.scrollTop = selected.offsetTop - (grid.clientHeight - selected.offsetHeight) / 2;
-      selected.focus({preventScroll: true});
-    }
+    grid.querySelector('[aria-pressed=true]')?.scrollIntoView({block: 'nearest'});
+    search.focus({preventScroll: true});
+  };
+  search.oninput = () => {
+    grid.dataset.page = '0';
+    renderPartGrid(item);
+    grid.scrollTop = 0;
   };
   grid.onclick = event => {
     const button = event.target.closest('button');
     if (!button) return;
+    if (button.dataset.step) {
+      grid.dataset.page = Number(grid.dataset.page) + Number(button.dataset.step);
+      renderPartGrid(item);
+      grid.scrollTop = 0;
+      return;
+    }
     trigger.value = button.value;
     close();
     updateGuidePosition(item);
   };
-  grid.onkeydown = event => {
+  grid.onkeydown = search.onkeydown = event => {
     if (event.key === 'Escape') close();
+    if (event.key === 'Enter' && event.target === search) grid.querySelector('button[value]')?.click();
   };
   renderPartGrid(item);
 }
 
+function selectedGuidePart(item) {
+  const part = Number($('guidePart').value);
+  return Number.isSafeInteger(part) && part > 0 && part <= item.pageCount ? part : item.part;
+}
+
 function updateGuidePosition(item) {
-  const part = Number($('guidePart').value) || item.part;
+  const { count, watched, percent } = guideStats(item);
+  $('guideTotal').textContent = (item.completed ? '已标记看完' : '总进度 ' + percent + '%') + ' · 已看完 ' + watched + ' / ' + count + ' 集';
+  const part = selectedGuidePart(item);
   const position = item.positions[part];
+  $('guidePlay').textContent = item.pageCount > 1 ? '播放 P' + part : (item.watchedAt ? '继续观看' : '开始跟跑');
   $('guideTime').textContent = 'P' + part + (position ? '　' + watchClock(position.seconds) + ' / ' + watchClock(position.duration) : ' · 暂无进度');
   $('guideProgress').hidden = !position;
   if (position) $('guideProgress').value = position.seconds / position.duration * 100;
 }
 
+function coverSource(value) {
+  if (typeof value !== 'string' || !value) return '';
+  try {
+    const url = new URL(value, 'https://www.bilibili.com/');
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port ||
+        !url.hostname.endsWith('.hdslb.com')) return '';
+    url.protocol = 'https:';
+    return url.href;
+  } catch { return ''; }
+}
+
+function setGuideCover(image, source) {
+  const url = coverSource(source);
+  if (!url) {
+    image.hidden = true;
+    image.removeAttribute('src');
+    delete image.dataset.source;
+    return;
+  }
+  if (image.dataset.source === url) return;
+  image.dataset.source = url;
+  const thumb = /^https:\/\/i\d+\.hdslb\.com\/bfs\/[^?#@]+\.(?:jpe?g|png|webp)$/i.test(url)
+    ? url + '@256w_144h_1c.webp' : url;
+  image.hidden = false;
+  image.onerror = () => {
+    if (image.getAttribute('src') !== url) image.src = url;
+    else image.hidden = true;
+  };
+  image.src = thumb;
+}
+
 function showGuide(item, categories) {
   selectedGuideId = item?.id || '';
+  $('guidePlay').hidden = !item;
+  $('guidePin').hidden = !item;
   $('guideEmpty').hidden = !!item;
   $('guideDetail').hidden = !item;
   for (const row of document.querySelectorAll('.guide-select')) {
     row.setAttribute('aria-pressed', String(row.dataset.id === selectedGuideId));
   }
   if (!item) return;
+  $('guidePin').textContent = item.pinned ? '取消置顶' : '置顶';
+  $('guidePin').onclick = () => window.api.libraryPin(item.id);
   $('guideTitle').textContent = item.title;
   $('guideByline').textContent = [item.owner, item.id].filter(Boolean).join(' · ');
-  const cover = $('guideCover');
-  cover.hidden = !item.cover;
-  if (item.cover && cover.getAttribute('src') !== item.cover) cover.src = item.cover;
-  const parts = $('guidePart');
+  setGuideCover($('guideCover'), item.cover);
   wirePartPicker(item);
   updateGuidePosition(item);
   $('guideRecent').textContent = item.watchedAt ? '最近观看 · ' + fmtWatchedAt(item.watchedAt) : '尚未观看';
@@ -443,13 +788,36 @@ function showGuide(item, categories) {
       $('guideCategory').value = item.categoryId || '';
     }
   };
-  $('guidePlay').textContent = item.watchedAt ? '继续观看' : '开始跟跑';
   $('guidePlay').onclick = async () => {
-    if (!await window.api.libraryPlay(item.id, Number(parts.value))) toast('无法打开这条攻略', true);
+    if (!await window.api.libraryPlay(item.id, selectedGuidePart(item))) toast('无法打开这条攻略', true);
   };
   $('guideDone').textContent = item.completed ? '取消看完' : '标记看完';
   $('guideDone').onclick = () => window.api.libraryCompleted(item.id, !item.completed);
   $('guideRemove').onclick = () => window.api.libraryRemove(item.id);
+}
+
+// 保留近期用过的小图。清单搜索、切换分类和编辑 UP 主时复用已加载的节点。
+const thumbnails = new Map();
+function rememberThumbnail(key, image) {
+  thumbnails.delete(key);
+  thumbnails.set(key, image);
+  if (thumbnails.size > 64) thumbnails.delete(thumbnails.keys().next().value);
+}
+
+function takeThumbnail(key) {
+  const image = thumbnails.get(key);
+  if (!image || image.isConnected) return null;
+  rememberThumbnail(key, image);
+  return image;
+}
+
+function recycleCovers(root) {
+  for (const image of root.querySelectorAll('img[data-source]')) {
+    if (!image.complete || !image.naturalWidth || image.naturalWidth > 512) continue;
+    image.remove();
+    rememberThumbnail('cover:' + image.dataset.source, image);
+  }
+  root.remove();
 }
 
 function renderGuideRows(list, entries, categories) {
@@ -469,24 +837,34 @@ function renderGuideRows(list, entries, categories) {
         event.preventDefault();
         window.api.guideMenu(item.id);
       };
-      button.append(document.createElement('span'), document.createElement('span'), document.createElement('span'));
+      const image = takeThumbnail('cover:' + coverSource(item.cover)) || document.createElement('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.referrerPolicy = 'no-referrer';
+      const copy = document.createElement('span');
+      copy.className = 'guide-copy';
+      const meter = document.createElement('progress');
+      meter.max = 100;
+      meter.setAttribute('aria-label', '总进度');
+      copy.append(document.createElement('strong'), document.createElement('small'), meter);
+      button.append(image, copy, document.createElement('span'), document.createElement('span'));
       row.append(button);
     }
     const button = row.firstElementChild;
     button.onclick = () => showGuide(item, categories);
     button.setAttribute('aria-pressed', String(item.id === selectedGuideId));
-    const pos = item.positions[item.part];
-    const values = [item.title, 'P' + item.part + (item.pageCount ? '/' + item.pageCount : ''), item.completed ? '已看完' :
-      (pos ? Math.min(100, Math.round(pos.seconds / pos.duration * 100)) + '%' : '—')];
-    values.forEach((text, index) => {
-      if (button.children[index].textContent !== text) button.children[index].textContent = text;
-    });
+    const [image, copy, part] = button.children;
+    setGuideCover(image, item.cover);
+    copy.firstElementChild.textContent = item.title;
+    copy.children[1].textContent = item.owner || item.id;
+    part.textContent = 'P' + item.part + (item.pageCount ? '/' + item.pageCount : '');
+    paintGuideProgress(button, item);
     button.title = item.title;
     if (row !== cursor) list.insertBefore(row, cursor);
     cursor = row.nextElementSibling;
     previous.delete(item.id);
   }
-  for (const stale of previous.values()) stale.remove();
+  for (const stale of previous.values()) recycleCovers(stale);
 }
 
 function renderWatchLibrary({ items, categories }) {
@@ -500,22 +878,30 @@ function renderWatchLibrary({ items, categories }) {
   const categoryNames = new Map(categories.map(group => [group.id, group.name]));
   const sort = $('librarySort').value;
   const groups = new Map(categories.map((group) => [group.id, []]));
+  const pinned = [];
   let matches = 0;
   for (const item of saved) {
     const itemStatus = item.completed ? 'done' : item.watchedAt ? 'watching' : 'queued';
     if (status !== 'all' && status !== itemStatus) continue;
-    if (query && ![item.title, item.owner, item.id, categoryNames.get(item.categoryId || '')]
+    if (query && ![item.title, item.owner, item.id, categoryNames.get(item.categoryId || ''), ...(item.partTitles || [])]
       .some(value => value?.toLowerCase().includes(query))) continue;
-    (groups.get(item.categoryId) || groups.get(''))?.push(item);
+    if (item.pinned) pinned.push(item);
+    else (groups.get(item.categoryId) || groups.get(''))?.push(item);
     matches += 1;
   }
   const container = $('libraryItems');
   const previous = new Map([...container.children].map((element) => [element.dataset.categoryId, element]));
-  for (const group of categories) {
-    const rows = groups.get(group.id);
+  function sortRows(rows) {
     if (sort === 'added') rows.reverse().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
     else if (sort === 'progress') rows.sort((a, b) => guidePercent(b) - guidePercent(a));
     else rows.sort((a, b) => b.watchedAt - a.watchedAt);
+  }
+  sortRows(pinned);
+  $('pinnedSection').hidden = !pinned.length;
+  renderGuideRows($('pinnedItems'), pinned, categories);
+  for (const group of categories) {
+    const rows = groups.get(group.id);
+    sortRows(rows);
     let section = previous.get(group.id);
     if (!section) {
       section = document.createElement('details');
@@ -567,8 +953,8 @@ function renderWatchLibrary({ items, categories }) {
     section.watchCategories = categories;
     if (section.open) renderGuideRows(section.querySelector('.watch-list'), rows, categories);
   }
-  for (const section of previous.values()) section.remove();
-  const visible = [...groups.values()].flat();
+  for (const section of previous.values()) recycleCovers(section);
+  const visible = pinned.concat(...groups.values());
   showGuide(visible.find(entry => entry.id === selectedGuideId) || visible[0], categories);
   $('libraryEmpty').hidden = matches > 0;
   $('libraryEmpty').textContent = query || status !== 'all' ? '没有符合条件的视频' : '清单为空';
@@ -679,6 +1065,7 @@ function setFloatState(next) {
   const current = typeof next === 'boolean' ? { running: next } : next || {};
   if (state.floatRunning && !current.running) renderPlaceButton(false);
   state.floatRunning = !!current.running;
+  $('setDirectionOnly').checked = current.directionOnly === true;
   state.immersion = state.floatRunning && !!current.immersion;
   state.hoverFaded = state.immersion && !!current.hoverFaded;
   const badge = $('floatState');
@@ -687,6 +1074,8 @@ function setFloatState(next) {
     : state.immersion
       ? state.hoverFaded ? '沉浸中 · 已变淡' : '沉浸模式'
       : '浮窗运行中';
+  if (current.directionOnly) badge.textContent = '纯方向模式';
+  if (current.gameInactive) badge.textContent = '已切出游戏 · 浮窗隐藏';
   badge.className = 'badge ' + (state.floatRunning ? 'on' : 'off');
   $('setImmersion').checked = state.immersion;
 }
@@ -741,6 +1130,10 @@ function renderPlaybackHints() {
     `按 ${immersionKey} 进入或退出。窗口贴合视频比例并穿透鼠标，退出后恢复原位置和大小。`;
   $('holdRateHint').textContent =
     `按住 ${holdKey} 使用这个倍速，松开恢复。`;
+  $('sectionLoopHint').textContent = '点击浮窗 A–B 按钮' + (hotkeys.sectionLoop ? '或按 ' + prettify(hotkeys.sectionLoop) : '') +
+    '，依次设置起点、终点、退出循环。区间至少 1 秒，右键按钮可随时清除。';
+  $('slowPlaybackRateHint').textContent = hotkeys.holdSlow
+    ? '按住 ' + prettify(hotkeys.holdSlow) + ' 使用这个倍速，松开恢复。' : '可在快捷键中绑定长按慢放。';
   $('cycleSpeedHint').textContent =
     `${cycleKey} 在 1、1.25、1.5 和 2 倍之间切换。常规倍速会自动保存。`;
 }
@@ -771,8 +1164,10 @@ function fillSettings(settings) {
   // 上游：手柄开关
   $('setGamepadEnabled').checked = settings.gamepad?.enabled !== false;
   renderGamepadDevices(settings);
+  fillTuning(settings);
   $('setImmersion').checked = state.immersion;
   $('setHoverFade').checked = settings.hoverFadeEnabled !== false;
+  for (const key of FOLLOW_OPTIONS) $(key).value = String(settings[key]);
   const holdRate = Number(settings.holdPlaybackRate);
   $('setHoldRate').value = String(HOLD_RATES.includes(holdRate) ? holdRate : 2);
   renderPlaybackHints();
@@ -983,6 +1378,10 @@ async function pollHealth() {
 }
 
 function wireSettings() {
+  $('btnBackupSettings').addEventListener('click', async () => {
+    const ok = await window.api.action('backup-settings').catch(() => false);
+    toast(ok ? '已备份到数据目录的 backups 文件夹' : '备份失败，请检查磁盘和目录权限', !ok);
+  });
   /* ---- 魔改扩展：字幕 / 弹幕 ---- */
   $('setSubtitleSprite').addEventListener('change', (event) => {
     const on = event.target.checked;
@@ -1233,6 +1632,18 @@ function wireSettings() {
     state.boot.settings.hoverFadeEnabled = enabled;
     window.api.save({ hoverFadeEnabled: enabled });
   });
+  for (const key of FOLLOW_OPTIONS) {
+    $(key).onchange = async event => {
+      const value = Number(event.target.value);
+      try {
+        await window.api.save({ [key]: value });
+        state.boot.settings[key] = value;
+      } catch {
+        $(key).value = String(state.boot.settings[key]);
+        toast('设置未保存', true);
+      }
+    };
+  }
   $('setHoldRate').addEventListener('change', (event) => {
     const holdRate = Number(event.target.value);
     if (!HOLD_RATES.includes(holdRate)) return;
@@ -1379,7 +1790,80 @@ async function startLayoutCalibration(command) {
   return false;
 }
 
+const markerInputs = { arrow: 'markerArrow', view: 'markerView', smoothing: 'markerSmoothing',
+  rate: 'markerRate', thickness: 'markerThickness', opacity: 'markerOpacity' };
+let discPlacing = false;
+
+function renderDiscPosition(placing) {
+  const { disc, enabled } = state.boot.settings.gamepad;
+  discPlacing = !!placing && enabled;
+  $('btnDiscPlace').disabled = !enabled;
+  $('btnDiscPlace').textContent = discPlacing ? '完成摆放' : '拖动摆放';
+  $('btnDiscPlace').setAttribute('aria-pressed', String(discPlacing));
+  $('discPosition').textContent = discPlacing ? '拖动屏幕上的圆盘，完成后保存。'
+    : disc.x == null ? '主屏幕中央' : '自定义位置 · ' + disc.x + ', ' + disc.y;
+}
+
+function showTuningValue(input) {
+  $(input.id + 'Val').textContent = input.value + (input.id === 'discRadius' ? ' px' : '%');
+}
+
+function fillTuning(settings) {
+  $('setFollowGame').checked = settings.followGame === true;
+  const style = settings.markerStyle;
+  document.documentElement.style.setProperty('--arrow-color', style.arrow);
+  document.documentElement.style.setProperty('--view-color', style.view);
+  for (const [key, id] of Object.entries(markerInputs)) $(id).value = style[key];
+  $('discRadius').value = settings.gamepad.disc.radius;
+  $('discThreshold').value = Math.round(settings.gamepad.stick.threshold * 100);
+  for (const id of ['markerThickness', 'markerOpacity', 'discRadius', 'discThreshold']) showTuningValue($(id));
+  renderDiscPosition(discPlacing);
+}
+
+function wireTuning() {
+  $('setFollowGame').addEventListener('change', e => window.api.save({ followGame: e.target.checked }));
+  $('setDirectionOnly').addEventListener('change', async e => {
+    const on = e.target.checked;
+    const enabled = await window.api.action('direction-only', on);
+    e.target.checked = !!enabled;
+    if (on && !enabled) toast('请先启动跟跑，并在「方位标定」开启方位箭头', true);
+  });
+  for (const button of document.querySelectorAll('[data-corner]')) {
+    button.addEventListener('click', async () => {
+      if (!await window.api.action('float-corner', button.dataset.corner)) toast('请先启动跟跑，并退出沉浸或全屏模式', true);
+    });
+  }
+  for (const [key, id] of Object.entries(markerInputs)) {
+    const input = $(id);
+    input.addEventListener('change', () => {
+      const value = input.type === 'range' ? Number(input.value) : input.value;
+      window.api.save({ markerStyle: { [key]: value } });
+    });
+  }
+  for (const id of ['markerThickness', 'markerOpacity', 'discRadius', 'discThreshold']) {
+    $(id).addEventListener('input', e => showTuningValue(e.target));
+  }
+  $('discRadius').addEventListener('change', e => window.api.save({ gamepadTuning: { radius: Number(e.target.value) } }));
+  $('discThreshold').addEventListener('change', e => window.api.save({ gamepadTuning: { threshold: Number(e.target.value) / 100 } }));
+  $('btnDiscCenter').addEventListener('click', async () => {
+    await window.api.save({ gamepadTuning: { center: true } });
+    renderDiscPosition(false);
+  });
+  $('btnDiscPlace').addEventListener('click', async () => {
+    renderDiscPosition(await window.api.action('disc-place', !discPlacing));
+  });
+  const finish = () => {
+    if (discPlacing && (document.hidden || !$('tab-hotkeys').checked)) {
+      renderDiscPosition(false);
+      window.api.action('disc-place', false);
+    }
+  };
+  document.addEventListener('visibilitychange', finish);
+  for (const tab of document.querySelectorAll('.nav-radio')) tab.addEventListener('change', finish);
+}
+
 function wireBearing() {
+  wireTuning();
   $('setBearing').addEventListener('change', async (event) => {
     const on = event.target.checked;
     state.boot.settings.bearing = await window.api.overlayEnable(on);
@@ -1391,6 +1875,7 @@ function wireBearing() {
   $('setBearingSize').addEventListener('input', (e) => {
     const v = Number(e.target.value);
     $('sizeVal').textContent = String(v);
+    state.boot.settings.bearing.radius = v;
     window.api.overlayRadius(v);
   });
 
@@ -1448,8 +1933,8 @@ function wireBearing() {
     renderPlaceButton(placing);
     toast(
       placing
-        ? '把红圈拖到游戏里的小地图上，再点一次「锁定位置」'
-        : '已锁定位置，红圈不会再被拖动；下次启动仍在这里'
+        ? '把标记圈拖到游戏里的小地图上，再点一次「锁定位置」'
+        : '已锁定位置，标记圈不会再被拖动；下次启动仍在这里'
     );
   });
 

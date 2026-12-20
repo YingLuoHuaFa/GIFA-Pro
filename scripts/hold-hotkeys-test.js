@@ -352,6 +352,17 @@ check('stop 取消 hold、移除所有监听；重复停止幂等且再次 apply
   assert.equal(harness.calls.length, 4);
 });
 
+check('F8 与 F9 同时按住，独立释放，重挂时取消慢放', () => {
+  const harness = createHarness();
+  harness.apply({ holdSpeed: 'F8', holdSlow: 'F9' });
+  harness.key('keydown', 'F8');
+  harness.key('keydown', 'F9');
+  harness.key('keyup', 'F8');
+  harness.api.rearm();
+  harness.key('keyup', 'F9');
+  assert.deepEqual(harness.calls, [['holdSpeed', 'down'], ['holdSlow', 'down'], ['holdSpeed', 'up'], ['holdSlow', 'up']]);
+});
+
 check('F8 hold 在 restore/rearm 后取消，连续重挂与按键连发需等真实 up 才解锁', () => {
   const harness = createHarness();
   harness.apply({ holdSpeed: 'F8' });

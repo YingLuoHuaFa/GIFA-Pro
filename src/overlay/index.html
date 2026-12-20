@@ -19,8 +19,11 @@
 </head>
 <body>
   <canvas id="cv"></canvas>
+  <script src="./marker-style.js"></script>
+  <script src="./motion.js"></script>
+  <script src="./marker-draw.js"></script>
   <script>
-    // 两套渲染各自独立成文件，互不干扰：
+    // 两种模式共用动态补间和标记绘制，独立处理雷达和拖动。
     //   overlay.js —— 上游原版（圆环 + 箭头）
     //   radar.js   —— 魔改扩展（四轴罗盘 + 字幕方位点亮 + 自绘拖动）
     // 由主进程通过 ?radar=1 指定用哪套。

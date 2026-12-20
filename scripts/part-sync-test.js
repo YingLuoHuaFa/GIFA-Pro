@@ -110,10 +110,12 @@ const BV = 'https://www.bilibili.com/video/BV1xx411c7mD/';
 check('?p=3&autoplay=1 → 3', A.partFromUrl(BV + '?p=3&autoplay=1'), 3);
 check('&p=12 → 12', A.partFromUrl(BV + '?autoplay=1&p=12'), 12);
 check('page=7 兼容 → 7', A.partFromUrl(BV + '?page=7'), 7);
-check('无 p → 0', A.partFromUrl(BV), 0);
+check('视频地址省略 p 表示第一集', A.partFromUrl(BV), 1);
+check('非视频地址省略 p 不切换分集', A.partFromUrl('https://www.bilibili.com/'), 0);
 check('p=0 → 0', A.partFromUrl(BV + '?p=0'), 0);
 check('p=abc → 0', A.partFromUrl(BV + '?p=abc'), 0);
-check('sp=3 不误命中', A.partFromUrl(BV + '?sp=3'), 0);
+check('sp=3 不误命中，视频地址仍为第一集', A.partFromUrl(BV + '?sp=3'), 1);
+check('p=3abc 不能误认为 P3', A.partFromUrl(BV + '?p=3abc'), 0);
 check('null → 0', A.partFromUrl(null), 0);
 check('guest 与浮窗解析一致', G.partFromUrl(BV + '?p=9'), A.partFromUrl(BV + '?p=9'));
 
@@ -167,7 +169,11 @@ check('超出分 P 总数 → 拒绝', state.p, 1);
 
 reset({ pages: [] });
 A.syncPartFromGuest({ p: 4, vid: 'bv1xx411c7md' }, false);
-check('分 P 列表为空 → 拒绝', state.p, 1);
+check('分 P 列表暂不可用时仍跟随实际播放页', state.p, 4);
+check('缺少分 P 元数据时保存当前分集', saved[0]?.lastPart, 4);
+reset({ p: 2 });
+A.syncPartFromGuest({ p: A.partFromUrl(BV), vid: A.idFromUrl(BV) }, false);
+check('自动从 P2 回到无 p 的首页时同步 P1', state.p, 1);
 
 console.log('\n--- 5. 载入竞态门控 ---');
 reset({ loadIssuedAt: clock });

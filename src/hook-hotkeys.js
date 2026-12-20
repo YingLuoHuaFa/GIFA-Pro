@@ -6,7 +6,8 @@ const { RMB_PART, RMB_SIDE_KEY, DOUBLE_PREFIX } = require('./hotkey-config');
 const MOUSE_ACC = /^Mouse([45])$/i;
 const DOUBLE_TAP_MS = 300;
 const HOLD_THRESHOLD_MS = 250;
-const HOOK_ACTIONS = new Set(['holdSpeed', 'cycleSpeed']);
+const HOLD_ACTIONS = new Set(['holdSpeed', 'holdSlow']);
+const HOOK_ACTIONS = new Set([...HOLD_ACTIONS, 'cycleSpeed']);
 const MODIFIER_OF = {
   ctrl: 1, control: 1, commandorcontrol: 1, cmdorctrl: 1,
   alt: 2, option: 2, shift: 4,
@@ -64,7 +65,7 @@ const bindings = new Map();
 const pressed = new Set();
 const pendingTaps = new Map();
 const blocked = new Set();
-let activeHold = null;
+const activeHolds = new Map();
 
 function load() {
   if (loaded) return available;
@@ -161,10 +162,8 @@ function fire(action, token, phase) {
   }
 }
 
-function finishHeld(released = false) {
-  if (!activeHold) return false;
-  const held = activeHold;
-  activeHold = null;
+function finishHeld(held, released = false) {
+  if (!activeHolds.delete(held.token)) return false;
   if (held.timer) clearTimeout(held.timer);
   if (held.started) fire(held.action, held.token, 'up');
   else if (released && !(shouldIgnore && shouldIgnore())) held.tap();
@@ -172,7 +171,9 @@ function finishHeld(released = false) {
 }
 
 function cancelHeld() {
-  return finishHeld();
+  const any = activeHolds.size > 0;
+  for (const held of activeHolds.values()) finishHeld(held);
+  return any;
 }
 
 function bindingKey(token, modifiers, rmb) {
@@ -207,17 +208,17 @@ function onDown(token, event, withRightButton = false) {
   const matches = right || lookupBinding(token, modifiers, false);
   if (!matches) return;
 
-  const hold = matches.find(({ action }) => action === 'holdSpeed');
-  const single = matches.filter(({ action, double }) => action !== 'holdSpeed' && !double);
+  const hold = matches.find(({ action }) => HOLD_ACTIONS.has(action));
+  const single = matches.filter(({ action, double }) => !HOLD_ACTIONS.has(action) && !double);
   const double = matches.filter((binding) => binding.double);
   const key = bindingKey(token, modifiers, !!right);
   const tap = () => dispatchTaps(key, token, single, double);
 
-  if (hold && !activeHold) {
+  if (hold) {
     const held = { ...hold, tap, started: false };
-    activeHold = held;
+    activeHolds.set(token, held);
     const start = () => {
-      if (activeHold !== held || (shouldIgnore && shouldIgnore())) return;
+      if (activeHolds.get(token) !== held || (shouldIgnore && shouldIgnore())) return;
       held.started = true;
       fire(held.action, token, 'down');
     };
@@ -268,26 +269,27 @@ function onMouseUp(event) {
   const token = `mouse:${event.button}`;
   pressed.delete(token);
   blocked.delete(token);
-  if (!activeHold) return;
-  if (activeHold.token === token || (activeHold.rmb && token === RIGHT_MOUSE_TOKEN)) finishHeld(true);
+  for (const held of activeHolds.values()) {
+    if (held.token === token || (held.rmb && token === RIGHT_MOUSE_TOKEN)) finishHeld(held, true);
+  }
 }
 
 function onKeyUp(event) {
   const token = `key:${event.keycode}`;
   pressed.delete(token);
   blocked.delete(token);
-  if (!activeHold) return;
-  if (activeHold.token === token) {
-    finishHeld(true);
-    return;
-  }
+  if (!activeHolds.size) return;
+  const key = activeHolds.get(token);
+  if (key) finishHeld(key, true);
   const modifier = modifierOfCode(event.keycode);
-  if (!(activeHold.modifiers & modifier)) return;
+  if (!modifier) return;
   const stillPressed = MODIFIER_KEYS[modifier].some((name) => {
     const modifierToken = `key:${UiohookKey[name]}`;
     return pressed.has(modifierToken) || blocked.has(modifierToken);
   });
-  if (!stillPressed && !(modifiersOf(event) & modifier)) finishHeld(true);
+  if (!stillPressed && !(modifiersOf(event) & modifier)) {
+    for (const held of activeHolds.values()) if (held.modifiers & modifier) finishHeld(held, true);
+  }
 }
 
 const HOOK_LISTENERS = {
@@ -359,7 +361,7 @@ function stop() {
 function rearm() {
   const shouldRestart = running && available;
   const blockedTokens = new Set([...blocked, ...pressed]);
-  if (activeHold) blockedTokens.add(activeHold.token);
+  for (const token of activeHolds.keys()) blockedTokens.add(token);
   stop();
   for (const token of blockedTokens) blocked.add(token);
   if (!shouldRestart) return false;
@@ -395,7 +397,7 @@ function apply(hotkeys, trigger, ignore) {
     if (!nativeAvailable) continue;
     const accelerator = acc.trim();
     const double = DOUBLE_PREFIX.test(accelerator);
-    const binding = double && action === 'holdSpeed'
+    const binding = double && HOLD_ACTIONS.has(action)
       ? null
       : bindingOf(accelerator.replace(DOUBLE_PREFIX, ''), action);
     if (!binding) {

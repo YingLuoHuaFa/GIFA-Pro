@@ -251,7 +251,9 @@ console.log('\n接线检查：');
    * 必须做这个判断：GDI BitBlt 取的是屏幕 DC，和其他窗口一样也会被遮挡 ——
    * 游戏被盖住时抓到的是遮挡者的画面，拿去匹配会给出一堆 0.4~0.5 的假分数。
    * BetterGI 同样是「回来时保持可见」，只是它多了 WGC 模式可以绕过。 */
-  ok('抓图不依赖键盘焦点', !/\[GifaCap\]::Foreground\(\)/.test(capturePs1));
+  const capStart = capturePs1.indexOf("if ($parts[0] -ne 'CAP')");
+  ok('前台查询独立于截图', capStart > 0 && capturePs1.slice(0, capStart).includes("[GifaCap]::Foreground()"));
+  ok('抓图不依赖键盘焦点', !/\[GifaCap\]::Foreground\(\)/.test(capturePs1.slice(capStart)));
   ok('按识别区域判断遮挡', /\[GifaCap\]::TopWindowAt/.test(capturePs1));
   ok('自己人的浮窗不算遮挡', /跟跑助手\*/.test(capturePs1));
   ok('遮挡时拦截兜底路径', /'obscured'/.test(source));

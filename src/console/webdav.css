@@ -1,0 +1,34 @@
+#tab-dav:checked ~ #shell .pane-dav { display: block; }
+#tab-dav:checked ~ #shell .nav-item[for="tab-dav"] { background: var(--nav-hover); color: var(--fg); }
+#tab-dav:checked ~ #shell .nav-item[for="tab-dav"] .ico { color: var(--accent); }
+#tab-dav:checked ~ #shell .nav-item[for="tab-dav"]::before { opacity: 1; transform: scaleY(1); }
+#tab-dav:focus-visible ~ #shell .nav-item[for="tab-dav"] { outline: 2px solid var(--accent); }
+.dav-head { display: flex; align-items: center; gap: 12px; }
+#davBadge { font-size: 12px; background: var(--surface-3); color: var(--dim); border-radius: 12px; padding: 3px 10px; }
+#davBadge.active { color: var(--green); background: #263729; }
+#davMessage { min-height: 20px; font-size: 13px; color: var(--accent-hi); margin-block: 11px; overflow-wrap: anywhere; }
+#davMessage.error { color: var(--warn); }
+.dav-fields { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px 18px; }
+.dav-fields label, .dav-secret { display: flex; flex-direction: column; font-size: 13px; color: var(--fg-2); gap: 7px; min-width: 0; }
+.dav-address { grid-column: 1 / -1; }
+.dav-fields input, .dav-secret input {
+  width: 100%; height: 34px; min-width: 0; background: var(--surface-2);
+  font: inherit; color: var(--fg); padding: 0 10px; border: 1px solid var(--stroke-2);
+  border-radius: var(--r); outline: none; flex: none;
+}
+.dav-fields input:focus, .dav-secret input:focus { border-color: var(--accent); }
+.dav-note, .dav-times { font-size: 12px; color: var(--dim); line-height: 1.6; }
+.dav-times { display: flex; gap: 12px 36px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.dav-times b { margin-left: 6px; color: var(--fg-2); font-weight: 400; }
+.dav-actions { display: flex; align-items: center; justify-content: flex-end; gap: 9px; flex-shrink: 0; }
+#davForget { margin-right: auto; color: var(--dim); }
+#davForget:hover { color: var(--danger); }
+#davDialog { width: min(420px, 92vw); }
+#davDialog h2 { font-size: 16px; font-weight: 500; }
+#davDialog form { gap: 16px; }
+#davDialog [hidden], .pane-dav [hidden] { display: none; }
+.pane-dav .setting-text { flex: 1; }
+@media (max-width: 850px) {
+  .pane-dav .setting:has(.dav-actions) { flex-wrap: wrap; }
+  .pane-dav .setting:has(.dav-actions) .setting-text { flex-basis: 100%; }
+}

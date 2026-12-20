@@ -153,7 +153,11 @@ function createHarness(options = {}) {
     broadcast: (channel, payload) => broadcasts.push({ channel, payload: plain(payload) }),
     hookHotkeys: { apply() {}, cancelPending() {}, cancelHeld: () => { heldCancellations += 1; } },
     resetGamepadSession() {},
+    focusTimer: null,
+    stopStoryCaptureProc() {},
     stopGamepadPoller() {},
+    placeDisc() {},
+    backupSettings: require('../src/settings-backup').backupSettings,
     // 托盘是我们加的：退出回调会销毁托盘、刷新菜单，测试里给空实现
     destroyTray() {},
     rebuildTrayMenu() {},
@@ -173,7 +177,7 @@ function createHarness(options = {}) {
     'let playbackToken = 0;',
     'let playbackGate = 0;',
     'let holdSpeedActive = false;',
-    'const holdSpeedSources = new Set();',
+    'const holdSpeedSources = new Map();',
     'let immersion = false;',
     'let immersionAspect = 0;',
     'let immersionSession = 1;',
@@ -182,7 +186,7 @@ function createHarness(options = {}) {
     ...[
       'noteWatched', 'playbackSettings', 'updatePlaybackSettings',
       'settingsFile', 'loadSettings', 'flushSettings', 'persist', 'isPlaybackGuest',
-      'isPlaybackMessage', 'playbackState', 'guestPlaybackSettings', 'floatState', 'notifyFloatState',
+      'isPlaybackMessage', 'heldRate', 'playbackState', 'guestPlaybackSettings', 'floatState', 'notifyFloatState',
       'publishPlaybackSettings', 'showNotice', 'setHoldSpeed', 'cancelTemporarySpeed',
       'attachPlaybackGuest', 'registerIpc'
     ].map((name) => extractFunction(mainSource, name)),
@@ -784,7 +788,7 @@ try {
     harness.save({ playbackRate: 1.25, holdPlaybackRate: 3 });
     harness.setHoldSpeed(true);
     harness.setImmersion(true);
-    assert.deepEqual(plain(harness.floatState()), { running: true, immersion: true, hoverFaded: false });
+    assert.deepEqual(plain(harness.floatState()), { running: true, immersion: true, hoverFaded: false, directionOnly: false, gameInactive: false });
     assertBootstrap(harness.send('player:settings', guest), {
       volume: 100, muted: false, playbackRate: 1.25, temporaryPlaybackRate: 3, videoOnly: true, immersionSession: 1
     });

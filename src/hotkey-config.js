@@ -119,11 +119,18 @@ function prepareHotkeyUpdate(previous, patch) {
       continue;
     }
     const normalized = normalizeAccelerator(accelerator);
-    if (!normalized || (action === 'holdSpeed' && DOUBLE_PREFIX.test(normalized))) {
+    if (!normalized || (['holdSpeed', 'holdSlow'].includes(action) && DOUBLE_PREFIX.test(normalized))) {
       rejected.push(action);
       continue;
     }
     hotkeys[action] = normalized;
+  }
+  if (hotkeys.holdSlow && hotkeys.holdSlow === hotkeys.holdSpeed) {
+    for (const key of ['holdSpeed', 'holdSlow']) {
+      if (hotkeys[key] === previous[key]) continue;
+      hotkeys[key] = previous[key];
+      rejected.push(key);
+    }
   }
   return { hotkeys, rejected };
 }

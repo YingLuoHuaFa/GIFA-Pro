@@ -49,6 +49,8 @@ class StubElement extends StubTarget {
     };
   }
 
+  setAttribute(name, value) { this[name] = String(value); }
+
   get textContent() { return this.text; }
   set textContent(text) {
     this.text = text;
@@ -129,11 +131,11 @@ function metadata(part = 3, title = 'Current video') {
   return { ok: true, url: videoUrl(part), id: videoId, p: part, pages, title };
 }
 
-async function createApp(playbackCompatibility = true) {
+async function createApp(playbackCompatibility = true, reopenRewind = 0) {
   const ids = [
     'app', 'layoutSelect', 'stage', 'urlInput', 'btnLoad', 'placeholder', 'placeholderHint',
     'loadActions', 'btnRetry', 'btnBrowser', 'videoTitle', 'partSelect', 'urlbar', 'btnLink',
-    'btnPlay', 'btnMute', 'btnSpeed', 'btnMin', 'btnClose', 'btnSettings', 'progress', 'grip',
+    'controls', 'btnPlay', 'btnMute', 'btnLoop', 'loopRange', 'btnBookmark', 'btnSpeed', 'btnMin', 'btnClose', 'btnSettings', 'progress', 'grip',
     'calib', 'calibBox', 'calibOk', 'calibCancel', 'timeText', 'bar', 'knob', 'titlebar', 'toast',
     /* 魔改扩展的浮窗元素：app.js 初始化时会碰它们（比例锁定按钮、弹幕/字幕开关等），
      * 缺了会抛 TypeError。这里补齐，测试只关心载入流程，其余给空壳即可。 */
@@ -163,14 +165,17 @@ async function createApp(playbackCompatibility = true) {
   });
   const window = new StubTarget();
   const positions = [];
+  const bookmarks = [];
+  let hotkey;
   let floatCommand;
   window.api = {
+    libraryBookmark: async point => { bookmarks.push({ ...point }); return true; },
     libraryPosition: (position) => positions.push({ ...position }),
     libraryPlayerReady: async () => null,
     nav: async () => ({ ok: false }),
     boot: async () => ({
       playbackCompatibility,
-      settings: { bearing: { enabled: false, activeLayoutId: 'default', layouts: [{ id: 'default', name: 'Default' }] } }
+      settings: { reopenRewind, bearing: { enabled: false, activeLayoutId: 'default', layouts: [{ id: 'default', name: 'Default' }] } }
     }),
     load(query) {
       const request = { query };
@@ -209,7 +214,7 @@ async function createApp(playbackCompatibility = true) {
     onSettingsChanged() {},
     onWinState() {},
     onFloatState() {},
-    onHotkey() {},
+    onHotkey(callback) { hotkey = callback; },
     /* 魔改扩展其余通道（补齐到 app.js 实际用到的全集） */
     autoCenterResult() {},
     compassCue() {},
@@ -229,11 +234,13 @@ async function createApp(playbackCompatibility = true) {
     URL,
     Date: clock.date,
     setTimeout: clock.setTimeout,
+    clearInterval: clock.clearTimeout,
     clearTimeout: clock.clearTimeout
   });
   await Promise.all(document.dispatch('DOMContentLoaded'));
   return {
     element, message, clock, guests, actions, requests, positions,
+    bookmarks, key: action => hotkey(action),
     sendFloatCommand: (command) => floatCommand(command),
     attachedGuests: () => element('stage').children.filter((child) => child.tag === 'webview'),
     click: (id) => Promise.all(element(id).dispatch('click')),
@@ -305,6 +312,37 @@ test('the canonical part opens directly and only ready media clears the loading 
   assert.equal(app.clock.pending(22_000), 0);
   app.clock.advance(60_000);
   assert.equal(app.element('placeholder').classList.contains('hidden'), true);
+});
+
+test('浮窗书签记录当前集和时间，书签跳转优先于续播并支持第 0 秒', async () => {
+  for (const startAt of [0, 17]) {
+    const app = await createApp();
+    app.sendFloatCommand({ cmd: 'load', text: videoUrl(3), p: 3, startAt });
+    app.requests[0].resolve({ ...metadata(), resumeSeconds: 42 });
+    await new Promise(setImmediate);
+    const [guest] = app.guests;
+    guest.dispatch('dom-ready');
+    guest.reportState({ ...readyMedia, vid: videoId, p: 3, current: 62 });
+    assert.equal(guest.seekTarget, startAt);
+    guest.reportState({ ...readyMedia, vid: videoId, p: 3, current: startAt });
+    app.key('bookmark');
+    await app.click('btnBookmark');
+    assert.equal(app.bookmarks.length, 2);
+    assert.deepEqual(app.bookmarks[0], { action: 'add', video: videoId, part: 3, seconds: startAt, duration: 120 });
+  }
+});
+
+test('续播回退在片头截断，书签时间不受影响', async () => {
+  for (const [saved, startAt, target] of [[4, undefined, 0], [41, undefined, 31], [41, 17, 17]]) {
+    const app = await createApp(true, 10);
+    app.sendFloatCommand({ cmd: 'load', text: videoUrl(3), p: 3, resume: true, startAt });
+    app.requests[0].resolve({ ...metadata(), resumeSeconds: saved });
+    await new Promise(setImmediate);
+    const [guest] = app.guests;
+    guest.dispatch('dom-ready');
+    guest.reportState({ ...readyMedia, vid: videoId, p: 3, current: 60 });
+    assert.equal(guest.seekTarget, target);
+  }
 });
 
 test('清单续播先定位已保存的位置，再记录当前分 P 的进度', async () => {
@@ -503,7 +541,11 @@ test('superseded metadata cannot overwrite the newer part in main process settin
     assert.ok(match, `Missing main process function ${name}`);
     return match[0];
   });
-  const settings = { watchLibrary: [] };
+  const { restoreCreators } = require('../src/favorite-creators');
+  const { loadBearingLayouts, applyBearingLayout } = require('../src/bearing-layouts');
+  const { addBookmark } = require('../src/route-bookmarks');
+  const settings = { watchLibrary: [], routeBookmarks: [], favoriteCreators: restoreCreators(), bearing: loadBearingLayouts({}) };
+  const opens = [];
   const { upsertVideo, partNumber, normalizedId, clearWatchHistory } = require('../src/watch-library');
   upsertVideo(settings.watchLibrary, { id: videoId, saved: true });
   const handlers = new Map();
@@ -529,7 +571,8 @@ test('superseded metadata cannot overwrite the newer part in main process settin
     fetchVideoInfo: () => new Promise((resolve) => pending.push(resolve)),
     persist: () => { saves += 1; },
     broadcast: (channel, value) => broadcasts.push([channel, value.lastPart]),
-    partNumber, upsertVideo, normalizedId, clearWatchHistory,
+    partNumber, upsertVideo, normalizedId, clearWatchHistory, applyBearingLayout, clearBearingOverlay() {},
+    addBookmark, videoLink: require('../src/watch-library').videoLink, openLibraryVideo: request => opens.push(request),
     /* 魔改扩展的诊断模块：registerIpc 里会调 diag.log 写字幕/弹幕相关日志，
      * 测试不关心输出，给空实现即可。 */
     diag: { init() {}, log() {} },
@@ -548,7 +591,7 @@ test('superseded metadata cannot overwrite the newer part in main process settin
   await Promise.resolve();
   assert.equal(pending.length, 2);
 
-  pending[1](metadata(3));
+  pending[1]({ ...metadata(3), ownerUid: '484281260' });
   const selected = await newer;
   assert.equal(selected.ok, true);
   assert.equal(selected.p, 3);
@@ -566,6 +609,20 @@ test('superseded metadata cannot overwrite the newer part in main process settin
   assert.equal(settings.watchLibrary[0].saved, true);
   assert.equal(libraryNotices, 1, '打开清单视频后，无需等待播放心跳即可发布历史');
 
+  assert.equal(settings.bearing.activeLayoutId, 'pangolin');
+  const bookmark = handlers.get('library:bookmark');
+  const point = { action: 'add', video: videoId, part: 3, seconds: 15, duration: 120 };
+  assert.equal(bookmark({ console: true }, point), false);
+  assert.equal(bookmark({ player: true }, { ...point, part: 2 }), false);
+  assert.equal(bookmark({ player: true }, point), true);
+  const mark = settings.routeBookmarks[0];
+  assert.equal(bookmark({ console: true }, { action: 'edit', id: mark.id, note: '遗漏' }), true);
+  assert.equal(bookmark({ console: true }, { action: 'toggle', id: mark.id }), true);
+  assert.equal(mark.done, true);
+  assert.equal(mark.note, '遗漏');
+  assert.equal(bookmark({ console: true }, { action: 'play', id: mark.id }), true);
+  assert.equal(opens[0].startAt, 15);
+  assert.equal(opens[0].p, 3);
   const position = listeners.get('library:position');
   position({ player: true }, { id: videoId, p: 3, seconds: 32, duration: 120 });
   const clear = handlers.get('library:clear-history');
@@ -578,6 +635,15 @@ test('superseded metadata cannot overwrite the newer part in main process settin
   position({ player: true }, { id: videoId, p: 3, seconds: 33, duration: 120 });
   assert.equal(settings.watchLibrary[0].positions[3].seconds, 33);
   assert.equal(settings.watchLibrary[0].inHistory, false, '正在播放的心跳不会把清空的历史重新加入');
+  assert.equal(settings.routeBookmarks.length, 1);
+  assert.equal(bookmark({ console: true }, { action: 'remove', id: mark.id }), true);
+  assert.equal(settings.routeBookmarks.length, 0);
+  applyBearingLayout(settings.bearing, { op: 'select', id: 'builtin' });
+  const same = load({}, { text: videoId, p: 4 });
+  await Promise.resolve();
+  pending[2]({ ...metadata(4), ownerUid: '484281260' });
+  await same;
+  assert.equal(settings.bearing.activeLayoutId, 'builtin', '手动选定后切 P 不会覆盖');
 });
 
 test('late navigation, crash and playback events from a removed guest have no effect', async () => {

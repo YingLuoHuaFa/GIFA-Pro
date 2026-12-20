@@ -759,7 +759,16 @@ body:not(.ui) #controls {
   }
 }
 
-@media (max-width: 330px) {
+#btnLoop { min-width: 33px; padding: 0 4px; font-weight: 600; }
+#btnLoop.active { color: #70e4c3; background: #24443d; }
+#loopRange { position: absolute; top: 3px; height: 10px; min-width: 2px; border-inline: 2px solid #70e4c3; background: #58cfad55; pointer-events: none; }
+@media (max-width: 490px) {
+  #controls { gap: 5px; padding-inline: 5px 11px; }
+  #btnMute { min-width: 24px; padding-inline: 4px; }
+}
+#btnBookmark { min-width: 24px; padding: 0 5px; }
+#btnBookmark .ico { width: 14px; height: 14px; }
+@media (max-width: 420px) {
   .time,
   .tb-sep {
     display: none;

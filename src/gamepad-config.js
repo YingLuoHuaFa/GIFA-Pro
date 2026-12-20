@@ -22,9 +22,9 @@ const DEFAULT_GAMEPAD_MAP = {
 };
 
 const GAMEPAD_ACTION_ALLOWLIST = [
-  'togglePlay', 'seekBack', 'seekFwd', 'prevPart', 'nextPart',
+  'togglePlay', 'bookmark', 'sectionLoop', 'seekBack', 'seekFwd', 'prevPart', 'nextPart',
   'toggleVisible', 'togglePass', 'toggleOpacity', 'toggleImmersion', 'cycleSpeed',
-  'holdSpeed'
+  'holdSpeed', 'holdSlow'
 ];
 
 /**
@@ -32,7 +32,7 @@ const GAMEPAD_ACTION_ALLOWLIST = [
  * 径向菜单没有「按住」这个物理动作，所以这一步用摇杆位置代偿：过锁存线算按下，
  * 回中 / 滑走 / 抬 L3 算松开。
  */
-const GAMEPAD_HOLD_ACTIONS = ['holdSpeed'];
+const GAMEPAD_HOLD_ACTIONS = ['holdSpeed', 'holdSlow'];
 
 function isHoldAction(key) {
   return GAMEPAD_HOLD_ACTIONS.includes(key);
@@ -44,6 +44,7 @@ const DEFAULT_GAMEPAD = {
   disc: { radius: 132, x: null, y: null },
   stick: {
     /** 静息漂移噪声地板：右杆幅值低于此值一律算回中，摇杆不归零时也不会误触发 */
+    threshold: 0.55,
     deadzone: 0.22
   },
   map: { ...DEFAULT_GAMEPAD_MAP }
@@ -67,7 +68,8 @@ const AXIS_COUNT = 4;
  *   < COMMIT_AMPLITUDE 回中，触发锁定的动作
  * 锁存本身免疫扇区边界抖动，所以不需要角度滞回。
  */
-const LATCH_AMPLITUDE = 0.55;
+const LATCH_AMPLITUDE = DEFAULT_GAMEPAD.stick.threshold;
+const THRESHOLD_LIMITS = { min: 0.4, max: 0.9 };
 const COMMIT_AMPLITUDE = 0.35;
 
 /**
@@ -126,6 +128,7 @@ function mergeGamepadSettings(defaults, saved) {
       y: nullableNumberOr(savedDisc.y, numberOr(baseDisc.y, null))
     },
     stick: {
+      threshold: numberOr(savedStick.threshold, numberOr(baseStick.threshold, LATCH_AMPLITUDE, THRESHOLD_LIMITS), THRESHOLD_LIMITS),
       deadzone: numberOr(savedStick.deadzone, numberOr(baseStick.deadzone, DEFAULT_GAMEPAD.stick.deadzone, DEADZONE_LIMITS), DEADZONE_LIMITS)
     },
     map: mergeGamepadMap(base.map || DEFAULT_GAMEPAD_MAP, source.map)
@@ -233,7 +236,8 @@ function stepChord(state, frame, cfg) {
   }
   // 满推（过锁存线）才高亮并立候选，而且每帧重估 —— 按住 L3 把杆从东滑向南，高亮和
   // 最终触发都跟着走。轻推连高亮都不给，免得看着像选中了却什么都不触发。
-  const latched = amplitude >= LATCH_AMPLITUDE && preview ? preview : previous.latched;
+  const threshold = numberOr(cfg?.stick?.threshold, LATCH_AMPLITUDE, THRESHOLD_LIMITS);
+  const latched = amplitude >= threshold && preview ? preview : previous.latched;
   if (amplitude < COMMIT_AMPLITUDE) {
     const action = latched ? map[latched] || '' : '';
     return {

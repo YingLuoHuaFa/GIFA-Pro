@@ -4,9 +4,16 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   boot: () => ipcRenderer.invoke('app:boot'),
+  webdav: (action, input) => ipcRenderer.invoke('dav:command', action, input),
+  onDavCreators: cb => ipcRenderer.on('dav:creators', (_, items) => cb(items)),
   onClipboardGuide: callback => ipcRenderer.on('clipboard:guide', (_, data) => callback(data)),
   answerClipboardGuide: (token, category) => ipcRenderer.send('clipboard:answer', token, category),
   libraryAdd: (text, categoryId) => ipcRenderer.invoke('library:add', text, categoryId),
+  libraryCreator: (command) => ipcRenderer.invoke('library:creator', command),
+  creatorProfile: uid => ipcRenderer.invoke('library:profile', uid),
+  libraryDetails: id => ipcRenderer.invoke('library:details', id),
+  libraryPin: id => ipcRenderer.invoke('library:pin', id),
+  libraryBookmark: command => ipcRenderer.invoke('library:bookmark', command),
   libraryCategory: (command) => ipcRenderer.invoke('library:category', command),
   libraryCompleted: (id, done) => ipcRenderer.invoke('library:completed', id, done),
   libraryRemove: (id) => ipcRenderer.invoke('library:remove', id),

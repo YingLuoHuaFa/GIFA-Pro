@@ -81,7 +81,11 @@
           <svg class="ico i-pause"><use href="#f-pause"></use></svg>
         </button>
         <span id="timeText" class="time">00:00 / 00:00</span>
-        <div id="progress" class="progress"><div id="bar" class="bar"></div><div id="knob" class="knob"></div></div>
+        <div id="progress" class="progress"><div id="bar" class="bar"></div><div id="loopRange" hidden></div><div id="knob" class="knob"></div></div>
+        <button id="btnLoop" class="mini" type="button" title="设置 A 点，开始选择循环区间">A–B</button>
+        <button id="btnBookmark" class="mini" title="添加跟跑书签" aria-label="添加跟跑书签">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h10v12l-5-3-5 3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+        </button>
         <button id="btnSpeed" class="mini" title="倍速">1.0×</button>
         <button id="btnMute" class="mini" title="静音">
           <svg class="ico i-volume"><use href="#f-volume"></use></svg>

@@ -363,6 +363,10 @@ label.setting { cursor: pointer; }
 .setting-text strong { font-size: 13.5px; font-weight: 400; color: var(--fg); }
 .setting-text small { font-size: 12px; line-height: 1.5; color: var(--dim); }
 .setting-ctrl { display: flex; align-items: center; gap: 10px; flex: 0 0 230px; margin-left: auto; }
+.setting-ctrl.marker-colors, .setting-ctrl.disc-tools { justify-content: flex-end; flex-wrap: wrap; }
+.marker-colors label { color: var(--dim); font-size: 13px; }
+.marker-colors input[type="color"] { max-width: 45px; flex: 0 1 45px; }
+.disc-tools button[aria-pressed="true"] { background: var(--accent); color: #141414; }
 .setting-ctrl input[type="range"] { flex: 1 1 auto; min-width: 0; }
 .setting-ctrl > .sel { flex: 1 1 auto; min-width: 0; width: 100%; }
 

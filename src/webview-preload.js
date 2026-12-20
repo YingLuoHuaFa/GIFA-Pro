@@ -99,6 +99,105 @@ function applyPlaybackPreferences(v) {
   }
 }
 
+// 只对同一段媒体的暂停/播放配对回退。手动定位或切换分 P 会取消待回退位置。
+function createResumeControl() {
+  let short = 0;
+  let long = 0;
+  let paused = null;
+  let played = false;
+  function reset() {
+    paused = null;
+    played = false;
+  }
+  function configure(options) {
+    short = options.pauseRewind || 0;
+    long = options.longPauseRewind || 0;
+  }
+  function handle(type, media, key, lowerBound = 0) {
+    if (type === 'emptied' || type === 'ended' || type === 'error') return reset();
+    if (type === 'seeking') paused = null;
+    if (type === 'playing' || (type === 'timeupdate' && !media.paused && !media.seeking)) played = true;
+    if (type === 'pause') {
+      paused = played && media.paused && !media.ended && !media.seeking && media.readyState >= 2
+        ? { key, position: media.currentTime, time: Date.now() } : null;
+      played = false;
+    }
+    if (type !== 'play' || !paused) return;
+    const previous = paused;
+    paused = null;
+    if (previous.key !== key || media.seeking || media.ended ||
+        Math.abs(previous.position - media.currentTime) > 0.5) return;
+    const seconds = Date.now() - previous.time >= 30000 ? long : short;
+    const target = Math.max(lowerBound, previous.position - seconds);
+    if (seconds > 0 && target < media.currentTime) media.currentTime = target;
+  }
+  return { configure, handle, reset };
+}
+
+const resumeControl = createResumeControl();
+
+// 只在区间播放时安排边界计时。媒体事件会在暂停、变速和缓冲后重新校准。
+function createSectionLoop(getKey, notify) {
+  let start = null;
+  let end = null;
+  let key = '';
+  let timer;
+  function reset(reason = '') {
+    clearTimeout(timer);
+    if (start === null) return;
+    start = end = null;
+    notify({ reason });
+  }
+  function update(media, type) {
+    if (start === null) return;
+    clearTimeout(timer);
+    if (key !== getKey() || !media.isConnected || type === 'emptied' || type === 'error') return reset();
+    if (end === null) return;
+    const t = media.currentTime;
+    if (type === 'seeking' && (t < start - 0.05 || t > end + 0.05)) return reset('已跳出循环区间');
+    if (media.ended && type === 'ended') {
+      media.currentTime = start;
+      media.play().catch(() => reset('播放已停止，已退出循环'));
+      return;
+    }
+    if (media.paused || media.seeking || media.readyState < 3 || media.playbackRate <= 0) return;
+    const remaining = (end - t) / media.playbackRate;
+    if (remaining <= 0.015) {
+      media.currentTime = start;
+      return; // seeked 后再按实际时间安排下一轮。
+    }
+    timer = setTimeout(() => update(media, 'boundary'), Math.max(15, remaining * 1000 - 10));
+  }
+  function mark(media) {
+    if (start !== null && key !== getKey()) reset();
+    if (end !== null) return reset('已取消区间循环');
+    if (!media?.isConnected || !Number.isFinite(media.duration) || media.duration <= 0 ||
+        media.seeking || media.readyState < 2) return;
+    if (start === null) {
+      if (media.duration - media.currentTime < 1) return notify({ reason: '离片尾不足 1 秒，请向前选择起点' });
+      start = media.currentTime;
+      key = getKey();
+    } else {
+      if (media.currentTime - start < 1) {
+        return notify({ start, duration: media.duration, reason: 'B 点须比 A 点晚至少 1 秒，右键可清除 A 点' });
+      }
+      end = media.currentTime;
+      media.currentTime = start;
+    }
+    notify({ start, end, duration: media.duration });
+    update(media, 'mark');
+  }
+  return { mark, update, reset, lowerBound: () => start ?? 0 };
+}
+
+function practiceKey() {
+  return location.pathname + ':' + (partFromUrl(location.href) || 1);
+}
+
+const sectionLoop = createSectionLoop(practiceKey, point => ipcRenderer.sendToHost('section-loop', point));
+
+
+
 function gatePlayback(v, force = false) {
   if (!v) return;
   const src = playbackSource(v);
@@ -106,6 +205,8 @@ function gatePlayback(v, force = false) {
     applyPlaybackPreferences(v);
     return;
   }
+  resumeControl.reset();
+  sectionLoop.reset();
   playbackInit = { video: v, src, ready: false };
   playbackUserControls.clear();
   lastReportedPlayback = null;
@@ -236,6 +337,8 @@ const EVENTS = [
 
 function bind(v) {
   if (v === video) return;
+  sectionLoop.reset();
+  resumeControl.reset();
   if (BEARING.enabled) stopBearingLoop();
   if (video) {
     for (const ev of EVENTS) video.removeEventListener(ev, onEvent, true);
@@ -266,6 +369,10 @@ function onEvent(event) {
   if (!video || (event && event.target !== video)) return;
   if (event && ['loadedmetadata', 'resize', 'emptied'].includes(event.type)) reportImmersionSize();
   if (playbackInit.src !== playbackSource(video)) gatePlayback(video);
+  if (event) {
+    sectionLoop.update(video, event.type);
+    resumeControl.handle(event.type, video, practiceKey(), sectionLoop.lowerBound());
+  }
   if (!playbackInit.ready) {
     if (event && playbackUserControls.has(event.type)) reportPlaybackChange(video, event.type, true);
     // B 站加载源时自己写回的 100% / 1 倍不能成为新的用户偏好。
@@ -612,7 +719,7 @@ function cyanP99(img, size, step, histogram) {
   return bin - 255;
 }
 
-function analyze(img, size, step) {
+function analyze(img, size, step, scratch = BEARING) {
   const { data: d, stride = size * 4, offset = 0 } = img;
   const c0 = (size - 1) / 2;
 
@@ -620,7 +727,7 @@ function analyze(img, size, step) {
   // 实测：原神草地/树影的阴影处 min(g,b)-r 能有 20~90，而角色箭头约 166。
   // 之前把阈值放到 36，结果满屏草地都被当成青色，质心随机乱指 —— 这也解释了
   // 为什么「换个场景就偏到别处」。所以门限抬到 110 上下，只留接近纯青的像素。
-  const histogram = BEARING.cyanHistogram || (BEARING.cyanHistogram = new Uint32Array(511));
+  const histogram = scratch.cyanHistogram || (scratch.cyanHistogram = new Uint32Array(511));
   const p99 = cyanP99(img, size, step, histogram);
   // 整块画面里都没有接近纯青的像素 → 这一帧根本没有箭头（转场 / 特写 / 对话）
   if (p99 < 100) return { valid: false, angle: 0, conf: 0, cyans: 0, tipFrac: 0, spread: 180 };
@@ -637,9 +744,9 @@ function analyze(img, size, step) {
   // （实测能把角度带偏 100° 以上，表现就是「指到旁边的图标上」）。
   // 而角色箭头是**唯一一块实心、成片、贴着圆心**的青色 —— 按连通块面积就能单独摘出来。
   const mask =
-    BEARING.mask && BEARING.mask.length === size * size ? BEARING.mask : new Uint8Array(size * size);
-  BEARING.mask = mask;
-  BEARING.maskMeta = { size, step };
+    scratch.mask && scratch.mask.length === size * size ? scratch.mask : new Uint8Array(size * size);
+  scratch.mask = mask;
+  scratch.maskMeta = { size, step };
   mask.fill(0);
 
   let cyans = 0;
@@ -661,14 +768,14 @@ function analyze(img, size, step) {
   if (cyans < 12) return empty;
 
   const lbl =
-    BEARING.lbl && BEARING.lbl.length === size * size ? BEARING.lbl : new Int32Array(size * size);
-  BEARING.lbl = lbl;
+    scratch.lbl && scratch.lbl.length === size * size ? scratch.lbl : new Int32Array(size * size);
+  scratch.lbl = lbl;
   lbl.fill(0);
   const stack =
-    BEARING.stack && BEARING.stack.length === size * size
-      ? BEARING.stack
+    scratch.stack && scratch.stack.length === size * size
+      ? scratch.stack
       : new Int32Array(size * size);
-  BEARING.stack = stack;
+  scratch.stack = stack;
 
   const cells = size * size;
   let bestId = 0;
@@ -1620,8 +1727,37 @@ function centeredPatch(img, size, width, dx = 0, dy = 0) {
   return { data: img.data, width, height: width, stride, offset };
 }
 
+// 360p 预览中，箭头的两翼可能只相隔十来个像素，固定的面积和角点门槛会漏检。
+// 只对小窗口中颜色足够集中的候选做一次整数倍复核，不降低正常画面的阈值。
+function retrySmallArrow(img, size, original) {
+  if (original.cyans < 55 || original.cyans > size * size * 0.095) return original;
+  const side = size * 3;
+  const capacity = side * side;
+  if (!BEARING.zoom || BEARING.zoom.length !== capacity) BEARING.zoom = new Uint32Array(capacity);
+  const zoom = BEARING.zoom;
+  const raw = new Uint32Array(img.data.buffer, img.data.byteOffset, img.data.byteLength / 4);
+  const stride = (img.stride ?? size * 4) / 4;
+  const offset = (img.offset ?? 0) / 4;
+  for (let y = 0; y < size; y++) {
+    const row = offset + y * stride;
+    const out = y * 3 * side;
+    for (let x = 0; x < size; x++) {
+      const start = out + x * 3;
+      zoom[start] = zoom[start + 1] = zoom[start + 2] = raw[row + x];
+    }
+    zoom.copyWithin(out + side, out, out + side);
+    zoom.copyWithin(out + 2 * side, out, out + side);
+  }
+  const check = analyze({ data: new Uint8ClampedArray(zoom.buffer), width: side, height: side }, side, 1, BEARING.zoomScratch ??= {});
+  if (!check.valid || check.conf < 0.6 || check.angMargin < 9 || check.radMargin < 0.03 ||
+      check.tipFrac > 0.27 || Math.hypot(check.bcX - check.center, check.bcY - check.center) > side * 0.07) return original;
+  return { ...check, area: check.area / 9, cyans: original.cyans, size, center: (size - 1) / 2,
+    bcX: (check.bcX - 1) / 3, bcY: (check.bcY - 1) / 3 };
+}
+
 function analyzeArrowWithRecovery(img, size, step) {
   const base = analyze(img, size, step);
+  if (!base.valid && step === 1 && size >= 64 && size <= 80) return retrySmallArrow(img, size, base);
   if (base.valid || size < 100 || base.cyans * step * step < size * size * 0.025) return base;
   const shift = Math.round(size * 0.025);
   const width = size - shift * 2;
@@ -1676,7 +1812,9 @@ function tickBearing() {
 
   const seen = small && analyzeArrowWithRecovery(small.img, small.size, small.step);
   const best = seen?.valid ? { ...seen, size: small.size } : null;
-  const candidate = large && analyzeConeWithRecovery(large.img, large.size, large.step);
+  // 关闭镜头弧线时，弱箭头、地图缺失和定心仍需扇形提供辅助判断。
+  const needCone = BEARING.greenArc !== false || !best || best.conf < 0.55 || BEARING.auto.active;
+  const candidate = large && needCone && analyzeConeWithRecovery(large.img, large.size, large.step);
   const mapPresent = !!best || (candidate?.cyanFrac || 0) >= MAP_CYAN_FRAC_MIN;
   const cone = mapPresent && candidate?.valid ? { ...candidate, size: large.size } : null;
   const now = Date.now();
@@ -1684,7 +1822,7 @@ function tickBearing() {
   if (BEARING.centerPending && large && mapPresent && playing) beginAutoCenter(now, false);
   if (BEARING.auto.active) autoCenterStep(roi, large, mapPresent && playing, now);
 
-  const view = updateView(cone, now, mapPresent);
+  const view = BEARING.greenArc === false ? null : updateView(cone, now, mapPresent);
 
   if (!best) {
     // 只在第一次失配时打一行日志，避免每帧刷屏
@@ -2056,6 +2194,26 @@ function autoCenterStep(roi, big, mapPresent, now) {
  * 现在改用定时器驱动：不关心播放状态、不关心元素是否被换过，
  * 每次触发都重新读当前 video，并且用 busy 标志避免堆积。
  */
+// 只限制取样，不改变视频帧率。暂停后拖动进度条仍立刻识别新画面。
+function bearingSampler(v) {
+  let next = 0;
+  let lastTime;
+  let interval = -1;
+  return () => {
+    const now = performance.now();
+    if (v.paused && lastTime === v.currentTime) return;
+    const ms = BEARING.auto.active || BEARING.rate === 'full' ? 0
+      : BEARING.storyHidden ? 333 : BEARING.mapReportedMissing ? 200
+      : BEARING.rate === 'economy' ? 1000 / 15 : 1000 / 30;
+    if (!v.paused && ms === interval && now + 2 < next) return;
+    // 以原计划时刻为基准，避免 30 fps 的视频因回调有几毫秒抖动而掉到 15 fps。
+    next = ms === interval && next > now - ms ? next + ms : now + ms;
+    interval = ms;
+    lastTime = v.currentTime;
+    tickBearing();
+  };
+}
+
 function startBearingLoop() {
   stopBearingLoop();
   BEARING.raw.length = 0;
@@ -2076,13 +2234,14 @@ function startBearingLoop() {
 
   const v = video;
   if (!v) return;
+  const sample = bearingSampler(v);
 
   if (typeof v.requestVideoFrameCallback === 'function') {
     BEARING.loopKind = 'rvfc';
     const cb = () => {
       if (!BEARING.enabled || video !== v) return;
       try {
-        tickBearing();
+        sample();
       } catch (err) {
         console.warn('[跟跑助手] 朝向识别异常：', err.message);
       }
@@ -2095,12 +2254,7 @@ function startBearingLoop() {
   } else {
     // 老内核兜底：50ms，比旧版 110ms 快一倍
     BEARING.loopKind = 'timer';
-    let lastPausedTime;
-    BEARING.timer = setInterval(() => {
-      if (v.paused && v.currentTime === lastPausedTime && !BEARING.centerPending) return;
-      lastPausedTime = v.paused ? v.currentTime : undefined;
-      tickBearing();
-    }, 50);
+    BEARING.timer = setInterval(sample, 50);
   }
 
   /* 守护：B 站切换分 P 时可能整个换掉 <video>，换了就重挂循环。
@@ -2571,7 +2725,8 @@ function setBearing(config = {}) {
   }
 
   // 视觉绿弧（镜头朝向扇形识别）：低画质下极易乱飘，默认关闭。
-  // 关掉时整段扇形识别都不跑，每帧省一次 512px 窗口扫描。
+  if (config.rate !== undefined) BEARING.rate = config.rate;
+  if (config.storyHidden !== undefined) BEARING.storyHidden = !!config.storyHidden;
   if (config.greenArc !== undefined) BEARING.greenArc = !!config.greenArc;
 
   if (config.dump) {
@@ -2639,6 +2794,15 @@ function apply(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (video && !video.isConnected) bind(null);
   // 偏好与播放请求不能因为 <video> 尚未创建而丢弃。
+  if (msg.cmd === 'section-loop') {
+    if (msg.clear) sectionLoop.reset('已取消区间循环');
+    else sectionLoop.mark(video);
+    return;
+  }
+  if (msg.cmd === 'resume-control') {
+    resumeControl.configure(msg);
+    return;
+  }
   if (msg.cmd === 'preferences') {
     applyIncomingPlaybackPreferences(msg);
     return;

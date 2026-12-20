@@ -17,6 +17,7 @@ const {
   powerMonitor,
   powerSaveBlocker,
   screen,
+  safeStorage,
   session,
   shell,
   desktopCapturer
@@ -30,6 +31,8 @@ const { githubClient, RELEASES_PAGE } = require('./update-github');
 const hookHotkeys = require('./hook-hotkeys');
 const gamepad = require('./gamepad');
 const { mergeHotkeys, prepareHotkeyUpdate, normalizeAccelerator, DOUBLE_PREFIX } = require('./hotkey-config');
+const { restoreBookmarks, addBookmark } = require('./route-bookmarks');
+const { addCreator, restoreCreators, applyProfile } = require('./favorite-creators');
 const { identifyVideo, normalizedId, partNumber, videoLink, upsertVideo, restoreLibrary, clearWatchHistory, restoreLibraryCategories, editLibraryCategory } = require('./watch-library');
 const { startBrowserBridge } = require('./browser-bridge');
 const { randomBytes } = require('node:crypto');
@@ -384,6 +387,8 @@ function biliFetch(url, extraHeaders) {
 }
 
 const DEFAULT_HOTKEYS = {  togglePlay: 'Alt+Space',
+  bookmark: 'Alt+B',
+  sectionLoop: 'Alt+R',
   seekBack: 'Alt+Left',
   seekFwd: 'Alt+Right',
   prevPart: 'Alt+Up',
@@ -393,7 +398,8 @@ const DEFAULT_HOTKEYS = {  togglePlay: 'Alt+Space',
   toggleOpacity: 'Alt+O',
   toggleImmersion: 'Alt+I',
   cycleSpeed: 'Alt+S',
-  holdSpeed: 'F8'
+  holdSpeed: 'F8',
+  holdSlow: 'F9'
 };
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2];
@@ -402,6 +408,8 @@ const HOLD_PLAYBACK_RATES = [1.25, 1.5, 2, 2.5, 3];
 const HOTKEY_META = [
   // short 是给手柄圆盘扇区用的窄标签，启动器列表仍用 label
   { key: 'togglePlay', label: '播放 / 暂停', short: '暂停' },
+  { key: 'sectionLoop', label: '区间循环：设 A 点 / 设 B 点 / 取消', short: '循环' },
+  { key: 'bookmark', label: '添加跟跑书签', short: '书签' },
   { key: 'seekBack', label: '后退 5 秒', short: '后退' },
   { key: 'seekFwd', label: '前进 5 秒', short: '前进' },
   { key: 'prevPart', label: '上一分 P', short: '上一P' },
@@ -411,6 +419,7 @@ const HOTKEY_META = [
   { key: 'toggleOpacity', label: '半透明 开 / 关', short: '透明' },
   { key: 'toggleImmersion', label: '纯视频沉浸 开 / 关', short: '沉浸' },
   { key: 'cycleSpeed', label: '循环倍速 1 / 1.25 / 1.5 / 2', short: '倍速' },
+  { key: 'holdSlow', label: '长按临时慢放（松开恢复）', short: '慢放', hold: true },
   { key: 'holdSpeed', label: '长按临时加速（松开恢复）', short: '加速', hold: true }
 ];
 
@@ -467,6 +476,10 @@ const DEFAULT_SETTINGS = {
   muted: false,
   playbackRate: 1,
   holdPlaybackRate: 2,
+  slowPlaybackRate: 0.5,
+  pauseRewind: 2,
+  longPauseRewind: 5,
+  reopenRewind: 0,
   hoverFadeEnabled: true,
   /* --- 沉浸模式下的三条防遮挡规则 --- */
   // 字幕出现「地图 / 锚点 / 传送」时不淡出（要看地图）
@@ -509,6 +522,8 @@ const DEFAULT_SETTINGS = {
   lastWatchedAt: 0,
   watchLibrary: [],
   libraryCategories: [],
+  favoriteCreators: null, // 载入时补齐内置账号，用户清空后的 [] 则保持不变。
+  routeBookmarks: [],
   watchHistoryCleared: false,
   // 下次启动直接把浮窗起来继续播，不用每次重粘链接
   resumeOnLaunch: true,
@@ -638,6 +653,13 @@ function updatePlaybackSettings(s, patch = {}) {
   return changed;
 }
 
+const { backupSettings, prepareSettings } = require('./settings-backup');
+const { normalizeMarker } = require('./overlay/marker-style');
+const { createSync, replaceFile } = require('./dav-sync');
+const { applyWatch } = require('./dav-data');
+let davSync;
+let ipcReady = false;
+let settingsNotice = '';
 let settings = structuredClone(DEFAULT_SETTINGS);
 let win = null;         // 跟跑浮窗（无边框置顶，只管播放）
 let consoleWin = null;  // 启动器（所有设置都在这里）
@@ -654,7 +676,7 @@ let settingsWrite = null;
 let typingInField = false;
 let capturingHotkey = false;
 let holdSpeedActive = false;
-const holdSpeedSources = new Set();
+const holdSpeedSources = new Map();
 let immersion = false;
 let immersionSession = 0;
 let immersionBounds = null;
@@ -691,6 +713,10 @@ function loadSettings() {
       ...raw,
       ...playbackSettings(raw),
       holdPlaybackRate: HOLD_PLAYBACK_RATES.includes(raw.holdPlaybackRate) ? raw.holdPlaybackRate : 2,
+      slowPlaybackRate: [0.25, 0.5, 0.75].includes(raw.slowPlaybackRate) ? raw.slowPlaybackRate : 0.5,
+      pauseRewind: [0, 1, 2, 3, 5, 10].includes(raw.pauseRewind) ? raw.pauseRewind : 2,
+      longPauseRewind: [0, 1, 2, 3, 5, 10].includes(raw.longPauseRewind) ? raw.longPauseRewind : 5,
+      reopenRewind: [0, 1, 2, 3, 5, 10].includes(raw.reopenRewind) ? raw.reopenRewind : 0,
       hoverFadeEnabled: raw.hoverFadeEnabled !== false,
       bounds: { ...DEFAULT_SETTINGS.bounds, ...(raw.bounds || {}) },
       hotkeys: mergeHotkeys(DEFAULT_HOTKEYS, raw.hotkeys),
@@ -699,7 +725,12 @@ function loadSettings() {
         enabled: !!rawBearing.enabled,
         radius: Number.isFinite(rawBearing.radius) ? rawBearing.radius : DEFAULT_SETTINGS.bearing.radius,
         x: Number.isFinite(rawBearing.x) ? rawBearing.x : null,
-        y: Number.isFinite(rawBearing.y) ? rawBearing.y : null
+        y: Number.isFinite(rawBearing.y) ? rawBearing.y : null,
+        xRatio: Number.isFinite(rawBearing.xRatio) ? rawBearing.xRatio : null,
+        yRatio: Number.isFinite(rawBearing.yRatio) ? rawBearing.yRatio : null,
+        displayId: Number.isFinite(rawBearing.displayId) ? rawBearing.displayId : null,
+        displayBounds: rawBearing.displayBounds && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(rawBearing.displayBounds[k]))
+          ? rawBearing.displayBounds : null
       },
       gamepad: mergeGamepadSettings(DEFAULT_SETTINGS.gamepad, raw.gamepad),
       /* 旧版 settings.json 没有这一项，浅合并会留 undefined；
@@ -799,18 +830,23 @@ function isPlaybackMessage(event, message) {
     message && message.token === playbackToken;
 }
 
+function heldRate() {
+  // 键鼠和手柄可以同时按住。最后按下的动作优先，松开后退回仍按住的动作。
+  return [...holdSpeedSources.values()].at(-1) === 'holdSlow' ? settings.slowPlaybackRate : settings.holdPlaybackRate;
+}
+
 function playbackState() {
   return {
     ...playbackSettings(settings),
     holdActive: holdSpeedActive,
-    temporaryPlaybackRate: holdSpeedActive ? settings.holdPlaybackRate : null
+    temporaryPlaybackRate: holdSpeedActive ? heldRate() : null
   };
 }
 
 function guestPlaybackSettings() {
   return {
     ...playbackSettings(settings),
-    ...(holdSpeedActive ? { temporaryPlaybackRate: settings.holdPlaybackRate } : {})
+    ...(holdSpeedActive ? { temporaryPlaybackRate: heldRate() } : {})
   };
 }
 
@@ -832,18 +868,20 @@ function cyclePlaybackRate() {
   persist();
   publishPlaybackSettings();
   broadcast('settings:changed', settings);
-  showNotice(`常规倍速 ${playbackRate}×${holdSpeedActive ? `（长按中 ${settings.holdPlaybackRate}×，松开恢复）` : ''}`);
+  showNotice(`常规倍速 ${playbackRate}×${holdSpeedActive ? `（长按中 ${heldRate()}×，松开恢复）` : ''}`);
   return playbackRate;
 }
 
-function setHoldSpeed(on, source = 'keyboard') {
-  if (on && win && !win.isDestroyed()) holdSpeedSources.add(source);
-  else holdSpeedSources.delete(source);
+function setHoldSpeed(on, source = 'keyboard', action = 'holdSpeed') {
+  const key = source + ':' + action;
+  const previousRate = heldRate();
+  if (on && win && !win.isDestroyed()) holdSpeedSources.set(key, action);
+  else holdSpeedSources.delete(key);
   const next = holdSpeedSources.size > 0;
-  if (next === holdSpeedActive) return;
+  if (next === holdSpeedActive && previousRate === heldRate()) return;
   holdSpeedActive = next;
   publishPlaybackSettings();
-  showNotice(next ? `临时 ${settings.holdPlaybackRate}× · 松开恢复 ${settings.playbackRate}×` : `已恢复 ${settings.playbackRate}×`);
+  showNotice(next ? `临时 ${heldRate()}× · 松开恢复 ${settings.playbackRate}×` : `已恢复 ${settings.playbackRate}×`);
 }
 
 function cancelTemporarySpeed() {
@@ -1068,6 +1106,7 @@ function createWindow(tuckLauncher = false) {
   win.on('leave-full-screen', () => sendFullscreen(false));
 
   const videoWindow = win;
+  if (settings.followGame) syncGameWatch();
   videoWindow.once('ready-to-show', () => {
     if (win !== videoWindow || videoWindow.isDestroyed()) return;
     videoWindow.showInactive(); // 不抢游戏焦点
@@ -1172,6 +1211,7 @@ function createWindow(tuckLauncher = false) {
   });
   win.on('closed', () => {
     win = null;
+    if (settings.followGame) syncGameWatch();
     if (libraryPlayer) {
       persist();
       publishLibrary();
@@ -1601,7 +1641,8 @@ function broadcast(channel, payload) {
 }
 
 function floatState() {
-  return { running: !!(win && !win.isDestroyed()), immersion, hoverFaded };
+  return { running: !!(win && !win.isDestroyed()), immersion, hoverFaded,
+    directionOnly: !!win?.directionOnly, gameInactive: !!win?.gameInactive };
 }
 
 function notifyFloatState() {
@@ -1638,8 +1679,9 @@ function effectiveOpacity() {
 
 function applyWindowPresentation() {
   if (!win || win.isDestroyed()) return;
-  win.setIgnoreMouseEvents(immersion || settings.clickThrough, { forward: true });
-  win.setOpacity(effectiveOpacity());
+  const hidden = !!(win.directionOnly || win.gameInactive);
+  win.setIgnoreMouseEvents(hidden || immersion || settings.clickThrough, { forward: true });
+  win.setOpacity(hidden ? 0 : effectiveOpacity());
 }
 
 /** 智能防遮挡：字幕里出现看地图类的词 */
@@ -1693,6 +1735,7 @@ function setStoryHidden(on) {
   if (want === storyHidden) return;
   // 先落状态：effectiveOpacity() 读的是 storyHidden，晚赋值会用到旧值
   storyHidden = want;
+  sendTo(win, 'float:cmd', { cmd: 'story-state', hidden: want });
 
   if (want) {
     storySnapshot = {};
@@ -1938,6 +1981,50 @@ const storyCapture = {
   lastIdent: null
 };
 
+let focusTimer = null;
+let focusPending = 0;
+function setGameInactive(away) {
+  if (win && !win.isDestroyed() && !!win.gameInactive !== away) {
+    win.gameInactive = away;
+    applyWindowPresentation();
+    notifyFloatState();
+  }
+  for (const [key, layer] of storyWindows()) {
+    if (!layer || layer.isDestroyed()) continue;
+    const placing = (key === 'overlay' && overlayPlacing) || (key === 'alert' && alertPlacing);
+    const hide = away && !placing;
+    if (!!layer.gameInactive !== hide) {
+      layer.gameInactive = hide;
+      layer.setOpacity(hide ? 0 : 1);
+    }
+  }
+}
+
+function syncGameWatch() {
+  clearInterval(focusTimer);
+  focusPending = 0;
+  if (!win || win.isDestroyed() || !settings.followGame || process.platform !== 'win32') {
+    setGameInactive(false);
+    if (!settings.storyAutoHide.enabled) stopStoryCaptureProc();
+    return;
+  }
+  const poll = () => {
+    if (focusPending) {
+      if (Date.now() - focusPending < 4000) return;
+      setGameInactive(false);
+      stopStoryCaptureProc();
+      focusPending = 0;
+    }
+    const helper = ensureStoryCaptureProc();
+    if (!helper) return setGameInactive(false);
+    focusPending = Date.now();
+    try { helper.stdin.write('FOCUS\n'); }
+    catch { focusPending = 0; setGameInactive(false); }
+  };
+  poll();
+  focusTimer = setInterval(poll, 700);
+}
+
 function stopStoryCaptureProc() {
   if (storyCapture.proc) {
     try {
@@ -1974,12 +2061,25 @@ function ensureStoryCaptureProc() {
     );
 
     proc.stdout.setEncoding('utf8');
+    proc.stdin.on('error', () => {
+      if (storyCapture.proc === proc) stopStoryCaptureProc();
+    });
     proc.stdout.on('data', (chunk) => {
+      if (storyCapture.proc !== proc) return;
       storyCapture.buf += chunk;
       let nl = storyCapture.buf.indexOf('\n');
       while (nl >= 0) {
         const line = storyCapture.buf.slice(0, nl).trim();
         storyCapture.buf = storyCapture.buf.slice(nl + 1);
+        // 前台状态与截图各自收发，避免消耗截图队列的回调。
+        if (line.startsWith('FOCUS:')) {
+          if (win && !win.isDestroyed() && settings.followGame) {
+            focusPending = 0;
+            setGameInactive(line === 'FOCUS:away');
+          }
+          nl = storyCapture.buf.indexOf('\n');
+          continue;
+        }
         // NONE:<reason>|窗口身份 里带上原因，主进程据此决定要不要恢复窗口。
         // 身份也一起留着：没截到图时「窗口对不上」和「游戏没开」是两回事。
         if (line.startsWith('NONE')) {
@@ -1998,6 +2098,7 @@ function ensureStoryCaptureProc() {
     });
 
     const onDead = () => {
+      if (storyCapture.proc !== proc) return;
       storyCapture.proc = null;
       storyCapture.failures += 1;
       if (storyCapture.failures >= 3) storyCapture.retryAt = Date.now() + 60000;
@@ -2634,8 +2735,8 @@ function stopStoryWatch() {
     clearInterval(storyWatch.timer);
     storyWatch.timer = 0;
   }
-  // 常驻的截屏进程一起收掉，别留个 PowerShell 挂在那里
-  stopStoryCaptureProc();
+  // 只开游戏联动时仍需共享的前台查询进程。
+  if (!settings.followGame || !win) stopStoryCaptureProc();
   destroyStoryBox();
   /* 停扫时一定要把窗口放回来。
    * 否则一旦上次判定为「剧情中」，关掉开关后窗口就永远藏着了 ——
@@ -2839,6 +2940,7 @@ function syncImmersionBoundsAfterRestore() {
 function setImmersion(on) {
   const next = !!on;
   if (next && (!win || win.isDestroyed())) createWindow();
+  if (next && win?.directionOnly) setDirectionOnly(false);
   if (!win || win.isDestroyed()) return false;
   if (next) {
     if (win.isMinimized()) win.restore();
@@ -2934,6 +3036,8 @@ function createConsole() {
   // 规矩，而窗口最小化恰恰会让主进程忙上一阵（窗口销毁、合成器重排），
   // 正好是钩子最容易被打掉的时候；最小化后 1 秒补一次，切回前台再补一次，
   // 用户不必为了热键失灵去重启程序。
+  consoleWin.on('hide', () => placeDisc(false));
+  consoleWin.on('minimize', () => placeDisc(false));
   consoleWin.on('minimize', () => setTimeout(() => hookHotkeys.rearm(), 1000));
   consoleWin.on('restore', () => hookHotkeys.rearm());
 
@@ -2985,6 +3089,9 @@ function createConsole() {
 
 // 强力置顶：层级被抢时自动恢复
 setInterval(() => {
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible() && !overlayWin.isAlwaysOnTop()) {
+    overlayWin.setAlwaysOnTop(true, 'screen-saver');
+  }
   if (!win || win.isDestroyed() || !settings.pinned) return;
   if (!win.isAlwaysOnTop()) applyPin();
 }, 2500);
@@ -3000,11 +3107,6 @@ let overlayDrag = null; // 自绘拖动的起点与初始窗口位置
 let lastBearingStats = null;
 /** 上一次记录「识别结果被丢弃」的时间，用来限频 */
 let lastBearingDropAt = 0;
-
-function clearBearingOverlay() {
-  lastBearing = null;
-  sendTo(overlayWin, 'bearing', { clear: true });
-}
 
 function clearBearingOverlay() {
   lastBearing = null;
@@ -3256,7 +3358,7 @@ function setBearingEnabled(on) {
     if (win && !win.isDestroyed()) showOverlay();
   } else {
     overlayPlacing = false;
-    clearBearingOverlay();
+    if (win?.directionOnly) setDirectionOnly(false);
     const overlay = overlayWin;
     if (overlay && !overlay.isDestroyed()) {
       overlay.setIgnoreMouseEvents(true, { forward: true });
@@ -4384,6 +4486,7 @@ function pushRadarConfig() {
   const visible = !!b.enabled && hasRois;
   const payload = {
     radius: Math.max(60, Number(b.radius) || 110),
+    style: settings.markerStyle,
     visible,
     // 高亮时序：雷达圈和放大提醒窗必须同亮同灭
     hold: CUE_HOLD_MS,
@@ -4694,13 +4797,16 @@ function discSize() {
 
 function discBounds() {
   const size = discSize();
-  const area = screen.getPrimaryDisplay().workArea;
+  const { x, y } = settings.gamepad.disc;
+  const display = Number.isFinite(x) && Number.isFinite(y)
+    ? screen.getDisplayNearestPoint?.({ x: Math.round(x), y: Math.round(y) }) : null;
+  const area = (display || screen.getPrimaryDisplay()).workArea;
   // 圆盘只在按住 L3 时出现，没定位过就摆主屏正中，手边就是
   const cx = Number.isFinite(settings.gamepad.disc.x) ? settings.gamepad.disc.x : area.x + area.width / 2;
   const cy = Number.isFinite(settings.gamepad.disc.y) ? settings.gamepad.disc.y : area.y + area.height / 2;
   return {
-    x: Math.round(cx - size / 2),
-    y: Math.round(cy - size / 2),
+    x: Math.max(area.x, Math.min(area.x + area.width - size, Math.round(cx - size / 2))),
+    y: Math.max(area.y, Math.min(area.y + area.height - size, Math.round(cy - size / 2))),
     width: size,
     height: size
   };
@@ -4746,6 +4852,7 @@ function createDisc() {
   window.setIgnoreMouseEvents(true, { forward: true });
   window.on('closed', () => {
     if (discWin !== window) return;
+    if (window.placing) gamepadPauses.delete('placing');
     discWin = null;
     discReady = false;
     resetGamepadSession();
@@ -4756,7 +4863,7 @@ function createDisc() {
   window.once('ready-to-show', () => {
     if (discWin !== window || window.isDestroyed()) return;
     discReady = true;
-    if (discShown) window.showInactive();
+    if (discShown || window.placing) window.showInactive();
   });
   window.webContents.on('did-finish-load', () => {
     if (discWin === window && !window.isDestroyed()) {
@@ -4771,10 +4878,42 @@ function createDisc() {
   return window;
 }
 
+// 摆放使用已有的圆盘，退出时恢复穿透并解除手柄暂停。
+function placeDisc(on) {
+  if (on && settings.gamepad.enabled) {
+    if (discWin?.placing) return true;
+    resetGamepadSession();
+    const preview = createDisc();
+    gamepadPauses.add('placing');
+    preview.placing = true;
+    preview.setMovable(true);
+    preview.setIgnoreMouseEvents(false);
+    preview.setAlwaysOnTop(true, 'screen-saver');
+    preview.setBounds(discBounds());
+    pushDiscState('', true);
+    if (discReady) preview.showInactive();
+    return true;
+  }
+  if (!discWin?.placing || discWin.isDestroyed()) return false;
+  const rect = discWin.getBounds();
+  settings.gamepad.disc.x = Math.round(rect.x + rect.width / 2);
+  settings.gamepad.disc.y = Math.round(rect.y + rect.height / 2);
+  discWin.placing = false;
+  discWin.hide();
+  discWin.setMovable(false);
+  discWin.setIgnoreMouseEvents(true, { forward: true });
+  gamepadPauses.delete('placing');
+  pushDiscState('', true);
+  persist();
+  broadcast('settings:changed', settings);
+  return false;
+}
+
 function discUiState(highlight) {
   // hold 由高亮扇区现算，不用额外记状态：同一份映射下它只随 highlight 变
   return {
     highlight,
+    placing: !!discWin?.placing,
     labels: discLabels(),
     hold: isHoldAction(settings.gamepad.map[highlight] || '')
   };
@@ -4809,6 +4948,7 @@ function resetGamepadSession() {
   chordState = createChordState();
   if (discShown) hideDisc();
   setHoldSpeed(false, 'gamepad');
+  setHoldSpeed(false, 'gamepad', 'holdSlow');
 }
 
 function gamepadDeviceModels() {
@@ -4869,6 +5009,7 @@ function handleGamepadFrame(frame) {
 
 function setGamepadEnabled(enabled) {
   if (settings.gamepad.enabled === enabled) return;
+  if (!enabled) placeDisc(false);
   settings.gamepad.enabled = enabled;
   if (enabled) {
     gamepad.start(handleGamepadFrame);
@@ -4906,9 +5047,10 @@ function sendPlayerAction(action) {
 
 /** 键盘、鼠标侧键和手柄动作的入口。 */
 function handleHotkey(key, phase, source = 'keyboard') {
-  if (key === 'holdSpeed' && phase === 'up') return setHoldSpeed(false, source);
+  const hold = key === 'holdSpeed' || key === 'holdSlow';
+  if (hold && phase === 'up') return setHoldSpeed(false, source, key);
   if (!win || win.isDestroyed() || capturingHotkey) return;
-  if (key === 'holdSpeed') return setHoldSpeed(phase === 'down', source);
+  if (hold) return setHoldSpeed(phase === 'down', source, key);
   if (key === 'cycleSpeed' && (typingInField || (loginWin && !loginWin.isDestroyed() && BrowserWindow.getFocusedWindow() === loginWin))) return;
   if (key === 'cycleSpeed') return cyclePlaybackRate();
   if (key === 'toggleImmersion') return setImmersion(!immersion);
@@ -4918,8 +5060,31 @@ function handleHotkey(key, phase, source = 'keyboard') {
   sendPlayerAction(key);
 }
 
+function setDirectionOnly(on) {
+  if (!win || win.isDestroyed()) return false;
+  if (on && !settings.bearing.enabled) return false;
+  win.directionOnly = !!on;
+  if (!on && !win.isVisible()) win.showInactive();
+  applyWindowPresentation();
+  notifyFloatState();
+  return !!on;
+}
+
+function positionFloat(corner) {
+  if (!win || win.isDestroyed() || immersion || win.isFullScreen() || !['tl', 'tr', 'bl', 'br'].includes(corner)) return false;
+  const bounds = win.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const dx = Math.max(0, area.width - bounds.width);
+  const dy = Math.max(0, area.height - bounds.height);
+  const x = area.x + (corner[1] === 'l' ? Math.min(16, dx) : Math.max(0, dx - 16));
+  const y = area.y + (corner[0] === 't' ? Math.min(16, dy) : Math.max(0, dy - 16));
+  win.setPosition(Math.round(x), Math.round(y));
+  return true;
+}
+
 function toggleVisible() {
   if (!win || win.isDestroyed()) return;
+  if (win.directionOnly) return setDirectionOnly(false);
   if (win.isMinimized()) {
     win.restore();
     applyPin();
@@ -5004,10 +5169,20 @@ async function resolveInput(text) {
   return { ok: true, id, p: pm ? Number(pm[1]) : 1 };
 }
 
+const videoCache = new Map();
 const videoRequests = new Map();
 function fetchVideoInfo(id) {
+  const cached = videoCache.get(id);
+  if (cached && cached.expires > Date.now()) return Promise.resolve(cached.info);
   if (!videoRequests.has(id)) {
-    const request = readVideoInfo(id).finally(() => videoRequests.delete(id));
+    const request = readVideoInfo(id).then(info => {
+      if (info.ok) {
+        videoCache.delete(id);
+        videoCache.set(id, { info, expires: Date.now() + 300000 });
+        if (videoCache.size > 48) videoCache.delete(videoCache.keys().next().value);
+      }
+      return info;
+    }).finally(() => videoRequests.delete(id));
     videoRequests.set(id, request);
   }
   return videoRequests.get(id);
@@ -5024,8 +5199,9 @@ async function readVideoInfo(id) {
       ok: true,
       id: d.bvid || id,
       title: d.title || '',
-      cover: typeof d.pic === 'string' ? d.pic : '',
+      cover: typeof d.pic === 'string' ? d.pic.replace(/^http:\/\//i, 'https://') : '',
       owner: d.owner ? d.owner.name : '',
+      ownerUid: String(d.owner?.mid || ''),
       // cid 是弹幕接口和官方字幕接口的必需参数，必须一起带出来
       cid: d.cid || 0,
       pages: (d.pages || []).map((p) => ({
@@ -5147,7 +5323,7 @@ let libraryDirty = false;
 function publishLibrary() {
   libraryDirty = !consoleWin?.isVisible();
   if (libraryDirty) return;
-  sendTo(consoleWin, 'library:changed', { items: settings.watchLibrary, categories: settings.libraryCategories });
+  sendTo(consoleWin, 'library:changed', { items: settings.watchLibrary, categories: settings.libraryCategories, bookmarks: settings.routeBookmarks });
 }
 
 function libraryPlayerSender(event) {
@@ -5297,6 +5473,7 @@ async function addLibraryVideo(text, categoryId, knownInfo) {
   const info = knownInfo || await fetchVideoInfo(identified.id);
   const id = normalizedId(info.ok ? info.id : identified.id) || identified.id;
   const item = upsertVideo(settings.watchLibrary, { id, part: identified.part, title: info.title, saved: true, cover: info.cover, owner: info.owner, pageCount: info.pages?.length,
+    ownerUid: info.ownerUid, partTitles: info.pages?.map(page => page.part),
     categoryId: settings.libraryCategories.some((g) => g.id === categoryId) ? categoryId : undefined });
   item.addedAt = Date.now();
   persist();
@@ -5357,6 +5534,84 @@ function registerIpc() {
   });
   ipcMain.handle('library:add', async (event, text, categoryId) =>
     updateSender(event) ? addLibraryVideo(text === null ? await clipboard.readText() : text, categoryId) : { ok: false });
+  ipcMain.handle('library:creator', (event, command) => {
+    if (!updateSender(event) || !command) return false;
+    const list = settings.favoriteCreators;
+    if (command.action === 'add') {
+      const error = addCreator(list, command.input, command.name);
+      if (error) return { error };
+    } else {
+      const index = list.findIndex(item => item.uid === command.uid);
+      if (index < 0) return false;
+      if (command.action === 'open') {
+        return shell.openExternal('https://space.bilibili.com/' + list[index].uid).then(() => true, () => false);
+      }
+      if (command.action === 'layout') {
+        if (command.id !== '' && !settings.bearing.layouts.some(layout => layout.id === command.id)) return false;
+        list[index].layoutId = command.id;
+      } else if (command.action === 'remove') list.splice(index, 1);
+      else return false;
+    }
+    persist();
+    return { creators: list };
+  });
+  ipcMain.handle('library:profile', async (event, uid) => {
+    if (!updateSender(event)) return null;
+    const item = settings.favoriteCreators.find(creator => creator.uid === uid);
+    if (!item) return null;
+    if (Date.now() - item.checkedAt < 86400000) return item;
+    try {
+      const response = await biliFetch('https://api.bilibili.com/x/web-interface/card?mid=' + uid);
+      const data = await response.json();
+      if (data.code !== 0 || !settings.favoriteCreators.includes(item) || !applyProfile(item, data.data?.card)) return null;
+      persist();
+      return item;
+    } catch { return null; }
+  });
+  ipcMain.handle('library:details', async (event, id) => {
+    if (!updateSender(event)) return false;
+    const item = settings.watchLibrary.find(entry => entry.id === id && entry.saved);
+    if (!item) return false;
+    const info = await fetchVideoInfo(id);
+    if (!info.ok || !settings.watchLibrary.includes(item) || !item.saved) return false;
+    upsertVideo(settings.watchLibrary, { id, title: info.title, cover: info.cover, owner: info.owner,
+      ownerUid: info.ownerUid, pageCount: info.pages.length, partTitles: info.pages.map(page => page.part) });
+    persist();
+    publishLibrary();
+    return true;
+  });
+  ipcMain.handle('library:pin', (event, id) => {
+    if (!updateSender(event)) return false;
+    const item = settings.watchLibrary.find(entry => entry.saved && entry.id === id);
+    if (!item) return false;
+    item.pinned = !item.pinned;
+    persist();
+    publishLibrary();
+    return true;
+  });
+  ipcMain.handle('library:bookmark', (event, command) => {
+    if (!command) return false;
+    const list = settings.routeBookmarks;
+    if (command.action === 'add') {
+      if (!libraryPlayerSender(event) || command.video !== settings.lastVideoId ||
+          command.part !== settings.lastPart || !addBookmark(list, command, settings.lastTitle)) return false;
+    } else {
+      if (!updateSender(event)) return false;
+      const mark = list.find(item => item.id === command.id);
+      if (!mark) return false;
+      if (command.action === 'play') {
+        openLibraryVideo({ text: videoLink(mark.video, mark.part), p: mark.part, startAt: mark.seconds });
+        return true;
+      }
+      if (command.action === 'remove') list.splice(list.indexOf(mark), 1);
+      else if (command.action === 'toggle') mark.done = !mark.done;
+      else if (command.action === 'edit' && typeof command.note === 'string') mark.note = command.note.trim().slice(0, 160);
+      else return false;
+    }
+    persist();
+    publishLibrary();
+    return true;
+  });
   ipcMain.handle('library:category', (event, command) => {
     if (!updateSender(event) || !command || typeof command !== 'object') return false;
     if (!editLibraryCategory(settings.libraryCategories, settings.watchLibrary, command)) return false;
@@ -5414,6 +5669,7 @@ function registerIpc() {
     }
     Menu.buildFromTemplate([
       { label: '继续观看', click: () => openLibraryVideo({text: videoLink(id, item.part), p: item.part, resume: true}) },
+      { label: item.pinned ? '取消置顶' : '置顶攻略', click: () => commit(() => { item.pinned = !item.pinned; }) },
       { label: '移动分类', submenu: settings.libraryCategories.map(group => ({
         label: group.name, type: 'radio', checked: (item.categoryId || '') === group.id,
         click: () => commit(() => { item.categoryId = group.id; })
@@ -5439,9 +5695,11 @@ function registerIpc() {
     openLibraryVideo({ text: videoLink(item.id, p), p, resume: true });
     return true;
   });
+  let layoutVideoId = '';
   ipcMain.handle('library:player-ready', (event) => {
     if (!libraryPlayerSender(event)) return null;
     libraryPlayer = event.sender;
+    layoutVideoId = '';
     const request = pendingLibraryOpen;
     pendingLibraryOpen = null;
     return request;
@@ -5525,6 +5783,8 @@ function registerIpc() {
   ipcMain.handle('app:elevation', () => isElevated());
   ipcMain.handle('app:boot', () => {
     return {
+      settingsNotice,
+      storyHidden,
       settings,
       floatState: floatState(),
       playbackState: playbackState(),
@@ -5591,14 +5851,6 @@ function registerIpc() {
     if (!lastBearingStats) return null;
     // 超过 5 秒没更新说明识别循环停了（视频暂停 / 开关关闭），界面要能区分
     return { ...lastBearingStats, ageMs: Date.now() - lastBearingStats.at };
-  });
-
-  ipcMain.on('overlay:bearing', (event, payload) => {
-    if (event.sender !== win?.webContents || !payload || !settings.bearing.enabled) return;
-    const layout = activeBearingLayout(settings.bearing);
-    if (!payload.clear && (payload.layoutId !== layout.id || payload.revision !== layout.revision)) return;
-    lastBearing = payload;
-    sendTo(overlayWin, 'bearing', payload);
   });
 
   ipcMain.handle('playback:get', () => playbackState());
@@ -5823,6 +6075,9 @@ function registerIpc() {
     const result = applyBearingLayout(bearing, command);
     if (result.ok) {
       const current = activeBearingLayout(bearing);
+      if (command.op === 'remove') {
+        for (const creator of settings.favoriteCreators) if (creator.layoutId === command.id) creator.layoutId = '';
+      }
       if (current.id !== previous.id || current.revision !== previous.revision) clearBearingOverlay();
       persist();
       broadcast('settings:changed', settings);
@@ -6145,14 +6400,40 @@ function registerIpc() {
 
   ipcMain.handle('settings:save', (_e, patch = {}) => {
     const playbackChanged = updatePlaybackSettings(settings, patch);
+    if (typeof patch.followGame === 'boolean' && updateSender(_e)) {
+      settings.followGame = patch.followGame;
+      syncGameWatch();
+    }
+    if (patch.markerStyle && updateSender(_e)) {
+      settings.markerStyle = normalizeMarker({ ...settings.markerStyle, ...patch.markerStyle });
+      pushRadarConfig();
+    }
+    if (patch.gamepadTuning && updateSender(_e)) {
+      const { radius, threshold, center } = patch.gamepadTuning;
+      if (center) placeDisc(false);
+      settings.gamepad = mergeGamepadSettings(settings.gamepad, {
+        disc: center ? { x: null, y: null } : { radius },
+        stick: { threshold }
+      });
+      if (discWin?.placing && !discWin.isDestroyed()) {
+        const rect = discWin.getBounds();
+        const size = discSize();
+        discWin.setBounds({ x: Math.round(rect.x + (rect.width - size) / 2),
+          y: Math.round(rect.y + (rect.height - size) / 2), width: size, height: size });
+      }
+    }
     if (typeof patch.gamepadEnabled === 'boolean') setGamepadEnabled(patch.gamepadEnabled);
+    for (const key of ['pauseRewind', 'longPauseRewind', 'reopenRewind']) {
+      if ([0, 1, 2, 3, 5, 10].includes(patch[key])) settings[key] = patch[key];
+    }
+    if ([0.25, 0.5, 0.75].includes(patch.slowPlaybackRate)) settings.slowPlaybackRate = patch.slowPlaybackRate;
     if (HOLD_PLAYBACK_RATES.includes(patch.holdPlaybackRate)) settings.holdPlaybackRate = patch.holdPlaybackRate;
     if (typeof patch.hoverFadeEnabled === 'boolean') {
       settings.hoverFadeEnabled = patch.hoverFadeEnabled;
       syncHoverFade();
       notifyFloatState();
     }
-    if (playbackChanged || patch.holdPlaybackRate !== undefined) publishPlaybackSettings();
+    if (playbackChanged || patch.holdPlaybackRate !== undefined || patch.slowPlaybackRate !== undefined) publishPlaybackSettings();
     // 自动连播 / 手动切 P 只带 lastPart：页码和时间要一起刷新，
     // 否则启动器上的「上次看到」会一直停在第一次打开视频那一刻。
     if (patch.lastText !== undefined || patch.lastPart !== undefined) {
@@ -6287,8 +6568,10 @@ function registerIpc() {
     }
     if (patch.enableVisionGreenArc !== undefined) {
       settings.enableVisionGreenArc = !!patch.enableVisionGreenArc;
-      // 关掉绿弧时访客页会跳过扇形识别，配置要立刻重发一次
-      broadcast('settings:changed', settings);
+      if (!settings.enableVisionGreenArc) {
+        if (lastBearing) lastBearing.view = null;
+        sendTo(overlayWin, 'bearing', { clearView: true });
+      }
     }
     if (typeof patch.watchClipboardLinks === 'boolean' && settings.watchClipboardLinks !== patch.watchClipboardLinks) {
       settings.watchClipboardLinks = patch.watchClipboardLinks;
@@ -6400,6 +6683,17 @@ function registerIpc() {
     // 下面这几个动作主要由启动器发起，而启动器点它们的时候浮窗往往还没起，
     // 所以必须放在「浮窗存在」的守卫之前；否则按钮点了没有任何反应。
     switch (action) {
+      case 'direction-only':
+        return updateSender(_e) && setDirectionOnly(!!payload);
+      case 'float-corner':
+        return updateSender(_e) && positionFloat(payload);
+      case 'backup-settings':
+        if (!updateSender(_e)) return false;
+        try { return flushSettings(true) && backupSettings(settingsFile()); }
+        catch (err) { console.warn('[settings] 备份失败', err.message); return false; }
+      case 'disc-place':
+        if (!updateSender(_e)) return false;
+        return placeDisc(!!payload);
       case 'start-float':
         createWindow(true);
         return true;
@@ -6442,6 +6736,7 @@ function registerIpc() {
           ? path.join(process.resourcesPath, 'licenses', 'NOTICE-GIFA.txt')
           : path.join(app.getAppPath(), 'build', 'LICENSE.txt'));
       case 'calib':
+        if (win?.directionOnly) setDirectionOnly(false);
         if (!win || win.isDestroyed() || !playbackGuest || !settings.lastVideoId) return false;
         if (payload?.op !== 'create' && payload?.op !== 'calibrate') return false;
         if (settings.clickThrough) return 'click-through';
@@ -6558,8 +6853,16 @@ function registerIpc() {
       pageCount: pages.length || (sameVideo ? settings.lastPageCount : 0)
     });
     settings.watchLibrary ??= [];
-    upsertVideo(settings.watchLibrary, { id, part: p, title: settings.lastTitle, cover, owner: info.owner, pageCount: pages.length,
+    const entry = upsertVideo(settings.watchLibrary, { id, part: p, title: settings.lastTitle, cover, owner: info.owner, pageCount: pages.length,
+      ownerUid: info.ownerUid, partTitles: pages.map(page => page.part),
       watchedAt: settings.lastWatchedAt, inHistory: true });
+    // 同一视频内保留用户手动选择的布局，切换分 P 时不再覆盖。
+    if (layoutVideoId !== id) {
+      layoutVideoId = id;
+      const layoutId = settings.favoriteCreators?.find(creator => creator.uid === entry?.ownerUid)?.layoutId;
+      if (layoutId && layoutId !== settings.bearing.activeLayoutId &&
+          applyBearingLayout(settings.bearing, { op: 'select', id: layoutId }).ok) clearBearingOverlay();
+    }
     persist();
     publishLibrary();
     // 启动器可能正开着：让「上次看到」那一行立刻跟上，不用等下次启动
@@ -6638,6 +6941,70 @@ function updateSender(event) {
   return consoleWin && !consoleWin.isDestroyed() && event.sender === consoleWin.webContents &&
     event.senderFrame && event.senderFrame === consoleWin.webContents.mainFrame &&
     event.senderFrame.url === pathToFileURL(path.join(__dirname, 'console', 'index.html')).href;
+}
+
+async function confirmDavAction({ kind, upload, user, server, time }) {
+  if (!consoleWin || consoleWin.isDestroyed()) return false;
+  const action = upload ? '备份' : '恢复';
+  const name = kind === 'login' ? 'B 站登录状态' : '软件设置';
+  const detail = kind === 'login'
+    ? upload ? '只备份 GIFA 内的 B 站登录会话。文件由独立口令加密，持有文件和口令的人可能使用你的账号。'
+      : '将在本机 GIFA 中使用备份账号。B 站可能要求重新扫码验证。'
+    : upload ? '仅上传软件偏好和布局关联，不包含观看数据、网盘凭据或登录状态。'
+      : '将替换本机偏好和布局并重启 GIFA。原配置保留在数据目录的 backups/before-webdav.json 中。';
+  const res = await dialog.showMessageBox(consoleWin, {
+    type: 'warning', title: 'WebDAV · ' + name, message: '确认' + action + name + '？',
+    detail: detail + '\n\n' + user + '\n' + server + 'GIFA-Pro/' +
+      (time ? '\n' + (upload ? '将覆盖云端备份' : '云端备份时间') + ' · ' + new Date(time).toLocaleString() : ''),
+    buttons: ['取消', action + (kind === 'settings' && !upload ? '并重启' : '')],
+    defaultId: 0, cancelId: 0, noLink: true
+  });
+  return res.response === 1 && !!consoleWin && !consoleWin.isDestroyed();
+}
+
+function setupDav() {
+  const dir = app.getPath('userData');
+  davSync = createSync({
+    dir, safeStorage, settings: () => settings, defaults: DEFAULT_SETTINGS,
+    applyWatch(data) {
+      const before = settings;
+      settings = { ...settings };
+      applyWatch(settings, data, !!libraryPlayer);
+      if (!flushSettings(true)) {
+        settings = before;
+        throw new Error('本地写入失败，已保留原有数据');
+      }
+      publishLibrary();
+      if (consoleWin && !consoleWin.isDestroyed()) {
+        sendTo(consoleWin, 'settings:changed', settings);
+        sendTo(consoleWin, 'dav:creators', settings.favoriteCreators);
+      }
+    },
+    canRestore(kind, upload) {
+      if (updates?.isPreparing()) return false;
+      return upload ? (kind !== 'login' || !loginWin) : (!win && !loginWin);
+    },
+    confirm: confirmDavAction, biliSession, fetchNav,
+    onLogin(nav) { broadcast('login:state', nav); },
+    restore(next) {
+      const previous = settings;
+      replaceFile(path.join(dir, 'backups', 'before-webdav.json'), JSON.stringify(previous, null, 2));
+      settings = next;
+      if (!flushSettings(true)) {
+        settings = previous;
+        throw new Error('无法写入设置，已取消恢复');
+      }
+      // 重启后统一走既有的设置校验、热键注册、布局和手柄初始化流程。
+      app.relaunch();
+      setTimeout(quitFromTray, 250);
+    }
+  });
+  davSync.installExit(app);
+  ipcMain.handle('dav:command', (event, action, input) => {
+    if (!updateSender(event) || !['status', 'test', 'save', 'forget', 'sync', 'auto',
+      'settings-push', 'settings-pull', 'login-push', 'login-pull'].includes(action)) return { ok: false };
+    return davSync.execute(action, input || {});
+  });
 }
 
 async function registerUpdates() {
@@ -6738,7 +7105,7 @@ if (!gotLock) {
       if (consoleWin.isMinimized()) consoleWin.restore();
       consoleWin.show();
       consoleWin.focus();
-    } else {
+    } else if (davSync && app.isReady() && ipcReady) {
       createConsole();
     }
   });
@@ -6770,9 +7137,17 @@ if (!gotLock) {
       hookHotkeys.rearm();
     });
 
+    settingsNotice = prepareSettings(settingsFile());
     loadSettings();
+    settings.markerStyle = normalizeMarker(settings.markerStyle);
     settings.watchLibrary = restoreLibrary(settings.watchLibrary, settings);
     settings.libraryCategories = restoreLibraryCategories(settings.libraryCategories);
+    settings.favoriteCreators = restoreCreators(settings.favoriteCreators);
+    settings.routeBookmarks = restoreBookmarks(settings.routeBookmarks);
+    setupDav();
+    // 自动同步先于续播，保证新设备从合并后的分 P 和进度继续。
+    const davResult = await davSync.startup();
+    if (davResult && !davResult.ok) settingsNotice = [settingsNotice, 'WebDAV · ' + davResult.message].filter(Boolean).join(' · ');
     if (fs.existsSync(browserTokenFile())) ensureBrowserBridge(false).catch((error) => {
       console.warn('[browser bridge]', error.message);
     });
@@ -6804,6 +7179,7 @@ if (!gotLock) {
     }
 
     registerIpc();
+    ipcReady = true;
     const updateReady = registerUpdates().catch((error) => {
       console.warn('[update] 初始化失败：', error.message);
     });
@@ -6931,16 +7307,24 @@ if (!gotLock) {
     });
   });
 
-  app.on('before-quit', () => { launcherHiddenForPlayback = null; });
+  app.on('before-quit', () => {
+    launcherHiddenForPlayback = null;
+    clearInterval(focusTimer);
+    stopStoryCaptureProc();
+  });
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', () => {
+  app.on('will-quit', (event) => {
+    if (event?.defaultPrevented) return;
     clipboardWatchTimer = null;
     clipboardHelper?.stdin.end();
     browserBridge?.then((bridge) => bridge?.close(), () => {});
     destroyTray();
     clearInterval(hoverTimer);
     cancelTemporarySpeed();
+    placeDisc(false);
     if (saveTimer || settingsWrite) flushSettings(true);
+    try { backupSettings(settingsFile()); }
+    catch (err) { console.warn('[settings] 自动备份失败', err.message); }
     stopGamepadPoller();
     try {
       hookHotkeys.apply({}, null); // 清空映射并停止钩子

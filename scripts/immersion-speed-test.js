@@ -346,7 +346,7 @@ function createHarness(options = {}) {
     // The virtual clock verifies debounce and the saved values synchronously.
     'function writeSettingsInBackground() { return flushSettings(); }',
     'let holdSpeedActive = false;',
-    'const holdSpeedSources = new Set();',
+    'const holdSpeedSources = new Map();',
     'let immersion = false;',
     'let immersionSession = 0;',
     'let immersionBounds = null;',
@@ -361,7 +361,7 @@ function createHarness(options = {}) {
     'let combatUntil = 0;',
     ...[
       'settingsFile', 'flushSettings', 'persist', 'playbackSettings', 'updatePlaybackSettings',
-      'isPlaybackGuest', 'isPlaybackMessage', 'playbackState', 'guestPlaybackSettings',
+      'isPlaybackGuest', 'isPlaybackMessage', 'heldRate', 'playbackState', 'guestPlaybackSettings',
       'publishPlaybackSettings', 'showNotice', 'cyclePlaybackRate', 'setHoldSpeed', 'cancelTemporarySpeed',
       'attachPlaybackGuest', 'applyPin', 'createWindow', 'hideLauncherForPlayback', 'restoreLauncherAfterPlayback', 'suppressPlayerHotkey', 'sendTo', 'broadcast', 'floatState', 'notifyFloatState',
       'effectiveOpacity',
@@ -929,6 +929,22 @@ check('无浮窗也可循环并保存，非循环档位先回到 1 倍', () => {
   assert.equal(JSON.parse(harness.files.get(harness.savedFile())).playbackRate, 1);
   assert.ok(notices(harness).at(-1).includes('1×'));
   assert.equal(harness.createdWindows.length, 0);
+});
+
+check('慢放和加速重叠时按最后按下的倍速播放，松开依次恢复', () => {
+  const harness = createHarness({ settings: { playbackRate: 1.5, holdPlaybackRate: 2, slowPlaybackRate: 0.5 } });
+  const guest = harness.attachGuest();
+  harness.setHoldSpeed(true);
+  harness.setHoldSpeed(true, 'keyboard', 'holdSlow');
+  assert.equal(lastPreferences(guest).temporaryPlaybackRate, 0.5);
+  harness.setHoldSpeed(false, 'keyboard', 'holdSlow');
+  assert.equal(lastPreferences(guest).temporaryPlaybackRate, 2);
+  harness.setHoldSpeed(true, 'gamepad', 'holdSlow');
+  harness.setHoldSpeed(false);
+  assert.equal(lastPreferences(guest).temporaryPlaybackRate, 0.5);
+  harness.cancelTemporarySpeed();
+  assert.equal(lastPreferences(guest).temporaryPlaybackRate, undefined);
+  assert.equal(lastPreferences(guest).playbackRate, 1.5);
 });
 
 check('长按只发布临时倍率，重复 down 幂等，松开恢复常规且不修改设置或 fs', () => {

@@ -15,7 +15,7 @@ const extract = (name) => {
   return match[0];
 };
 const disc = main.slice(main.indexOf('let discWin = null;'), main.indexOf('/* -------------------------------------------------------------- 全局热键 */'));
-const power = main.slice(main.indexOf("    powerMonitor.on('suspend'"), main.indexOf('\n\n    loadSettings();'));
+const power = main.slice(main.indexOf("    powerMonitor.on('suspend'"), main.indexOf('\n\n    settingsNotice = prepareSettings('));
 
 function harness() {
   const windows = [];
@@ -82,7 +82,8 @@ function harness() {
     let typingInField = false;
     let capturingHotkey = false;
     let holdSpeedActive = false;
-    const holdSpeedSources = new Set();
+    const holdSpeedSources = new Map();
+    ${extract('heldRate')}
     ${extract('setHoldSpeed')}
     ${extract('cancelTemporarySpeed')}
     ${extract('handleHotkey')}

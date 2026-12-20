@@ -7,7 +7,8 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 // 通过真实 IPC 接收回调驱动两路补间，以画布清屏次数统计完整重绘。
-function overlay() {
+function overlay(file = 'overlay.js') {
+  let configure;
   const frames = new Map();
   let next = 0;
   let draws = 0;
@@ -19,15 +20,16 @@ function overlay() {
   const canvas = { style: {}, getContext: () => context };
   const world = vm.createContext({
     window: { innerWidth: 240, innerHeight: 240, addEventListener() {}, overlayApi: {
-      onBearing(callback) { receive = callback; }, onMode() {}
+      onBearing(callback) { receive = callback; }, onMode() {}, onCompassCue() {}, onRadar(cb) { configure = cb; }
     } },
     document: { getElementById: () => canvas },
     requestAnimationFrame(callback) { frames.set(++next, callback); return next; },
     cancelAnimationFrame(id) { frames.delete(id); }, setTimeout() {}, clearTimeout() {}
   });
-  const source = fs.readFileSync(path.join(__dirname, '../src/overlay/overlay.js'), 'utf8');
-  vm.runInContext(source, world);
-  return { receive, draws: () => draws, pending: () => frames.size, angle: key => vm.runInContext(`tween.${key}.shown`, world),
+  for (const name of ['marker-style.js', 'motion.js', 'marker-draw.js', file]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/overlay', name), 'utf8'), world);
+  }
+  return { receive, configure, canvas, draws: () => draws, pending: () => frames.size, angle: key => vm.runInContext(`tween.${key}.shown`, world),
     frame() { const callbacks = [...frames.values()]; frames.clear(); for (const callback of callbacks) callback(); }
   };
 }
@@ -57,3 +59,22 @@ test('箭头和视角各走原有的补间步长，两者同动时每个显示�
   assert.equal(app.angle('arrow'), null);
   assert.equal(app.pending(), 0);
 });
+
+for (const file of ['overlay.js', 'radar.js']) {
+  test(file + ' 稳定模式过滤小抖动，跨北向平滑，急转立即定位，清屏后无残留', () => {
+    const app = overlay(file);
+    app.configure({ style: { smoothing: 'steady', opacity: 60 } });
+    assert.equal(app.canvas.style.opacity, '0.6');
+    app.receive({ angle: 359 });
+    app.receive({ angle: 0 });
+    assert.equal(app.pending(), 0);
+    app.receive({ angle: 3 });
+    app.frame();
+    assert.equal(app.angle('arrow'), 0);
+    app.receive({ angle: 130 });
+    assert.equal(app.angle('arrow'), 130);
+    app.receive({ clear: true });
+    assert.equal(app.angle('arrow'), null);
+    assert.equal(app.pending(), 0);
+  });
+}

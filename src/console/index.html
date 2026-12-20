@@ -9,6 +9,7 @@
     <title>原神跟跑助手 · 启动器</title>
     <link rel="stylesheet" href="console.css" />
     <link rel="stylesheet" href="home.css" />
+    <link rel="stylesheet" href="webdav.css" />
     <script src="update.js" defer></script>
   </head>
   <body>
@@ -19,6 +20,7 @@
     <input class="nav-radio" type="radio" name="nav" id="tab-window" />
     <input class="nav-radio" type="radio" name="nav" id="tab-hotkeys" />
     <input class="nav-radio" type="radio" name="nav" id="tab-media" />
+    <input class="nav-radio" type="radio" name="nav" id="tab-dav" />
 
     <!-- 线性图标：内联 SVG symbol，不依赖字体或外部资源（CSP 只允许 self） -->
     <svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -69,6 +71,10 @@
           <label class="nav-item" for="tab-media" title="字幕弹幕">
             <svg class="ico"><use href="#i-video"></use></svg><span>字幕弹幕</span>
           </label>
+          <label class="nav-item" for="tab-dav" title="云同步">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18H6a5 5 0 0 1-.6-10 7 7 0 0 1 13.3 1A4.5 4.5 0 0 1 18 18h-1M9 15l3-3 3 3m-3-3v9"/></svg>
+            <span>云同步</span>
+          </label>
         </nav>
 
         <div class="nav-foot"><button class="ver release-trigger" id="btnUpdate" type="button" aria-label="检查更新" aria-haspopup="dialog" title="检查更新"><span id="ver"></span></button></div>
@@ -110,7 +116,44 @@
 
             <section class="video-panel watch-library" aria-labelledby="library-heading">
               <div class="video-entry">
-                <h2 id="library-heading">跟跑清单</h2>
+                <div class="library-head">
+                  <h2 id="library-heading">跟跑清单</h2>
+                  <button id="showBookmarks" type="button" class="small">跟跑书签</button>
+                </div>
+                <dialog class="update-dialog" id="bookmarkDialog" aria-labelledby="bookmarkHeading">
+                  <div class="update-dialog-head">
+                    <h2 id="bookmarkHeading">跟跑书签</h2>
+                    <button id="bookmarkClose" class="small ghost" type="button">关闭</button>
+                  </div>
+                  <div class="update-dialog-body">
+                    <div class="bookmark-filter">
+                      <input id="bookmarkQuery" type="text" placeholder="搜索攻略或备注" aria-label="搜索书签" />
+                      <label><input id="bookmarkPending" type="checkbox" /> 只看未解决</label>
+                    </div>
+                    <div id="bookmarkList"></div>
+                    <p id="bookmarkHint" class="formats"></p>
+                  </div>
+                </dialog>
+                <div class="creator-bar">
+                  <span>常用 UP 主</span>
+                  <div id="creatorLinks"></div>
+                  <button id="creatorManage" class="text-action" type="button">添加 / 管理</button>
+                </div>
+                <dialog class="update-dialog" id="creatorDialog" aria-labelledby="creatorTitle">
+                  <form id="creatorForm" class="update-dialog-body">
+                    <h3 id="creatorTitle">常用 UP 主</h3>
+                    <p class="formats">为 UP 主选择方位布局。打开新视频时自动切换，同一视频换 P 时保留手动选择。</p>
+                    <div id="creatorList"></div>
+                    <input id="creatorInput" type="text" required autofocus maxlength="2048" autocomplete="off"
+                      aria-label="B 站主页链接或 UID" placeholder="粘贴 B 站主页链接或输入 UID" />
+                    <input id="creatorName" type="text" maxlength="40" aria-label="显示名称" placeholder="自定义名称（留空自动获取昵称）" />
+                    <p id="creatorError" role="alert"></p>
+                    <div class="tool-row">
+                      <button id="creatorClose" class="small ghost" type="button">完成</button>
+                      <button class="small primary" type="submit">添加</button>
+                    </div>
+                  </form>
+                </dialog>
                 <div class="library-controls">
                 <div class="library-status" role="group" aria-label="按观看状态筛选">
                   <label><input type="radio" name="libraryStatus" value="all" checked />全部</label>
@@ -119,7 +162,7 @@
                   <label><input type="radio" name="libraryStatus" value="done" />已看完</label>
                 </div>
 <div class="watch-filter library-toolbar">
-                  <input id="librarySearch" type="text" aria-label="搜索跟跑清单" placeholder="搜索标题、UP 主、分类或视频号" />
+                  <input id="librarySearch" type="text" aria-label="搜索跟跑清单" placeholder="搜索攻略、分 P、UP 主或分类" />
                   <select class="sel" id="librarySort" aria-label="清单排序">
                     <option value="recent">最近观看</option><option value="added">最近添加</option><option value="progress">观看进度</option>
                   </select>
@@ -129,19 +172,23 @@
 
                 <p id="libraryEmpty" class="formats">清单为空</p>
                 <div class="guide-columns"><div class="guide-table">
-                  <div class="guide-labels"><span>攻略</span><span>分 P</span><span>进度</span></div>
+                  <div class="guide-labels"><span>攻略</span><span>分 P</span><span>总进度</span></div>
+                  <div id="pinnedSection" hidden><h3>已置顶</h3><ul id="pinnedItems" class="watch-list"></ul></div>
                   <div id="libraryItems"></div></div>
-                  <aside class="guide-details" aria-label="攻略详情"><h3>详情</h3>
+                  <aside class="guide-details" aria-label="攻略详情"><div class="library-head"><h3>详情</h3><button class="text-action" id="guidePin" type="button" hidden>置顶</button>
+                    <button id="guidePlay" class="small primary" type="button" hidden>开始跟跑</button></div>
                     <p id="guideEmpty">选择攻略查看详情</p>
                     <div id="guideDetail" hidden>
                       <strong id="guideTitle"></strong><p id="guideByline"></p>
                       <img id="guideCover" alt="" referrerpolicy="no-referrer" hidden />
+                      <p id="guideTotal"></p>
                       <button type="button" class="small" id="guidePart" aria-expanded="false" aria-controls="partGrid"></button>
+                      <input type="text" id="partSearch" aria-label="查找分 P" placeholder="输入集数或分 P 标题" hidden />
                       <div id="partGrid" role="group" aria-label="选择分 P" hidden></div>
                       <p id="guideTime"></p><progress id="guideProgress" max="100"></progress>
                       <p id="guideRecent"></p>
                       <select id="guideCategory" class="sel" aria-label="移动分类"></select>
-                      <div class="watch-filter"><button id="guidePlay" class="small primary">继续观看</button>
+                      <div class="watch-filter">
                       <button id="guideDone" class="small"></button><button id="guideRemove" class="small ghost">移出</button></div>
                     </div></aside></div>
                 <dialog class="update-dialog" id="libraryCategoryDialog" aria-labelledby="libraryCategoryTitle">
@@ -171,8 +218,8 @@
               <div class="map-copy">
                 <h2 id="map-heading">小地图方位</h2>
                 <dl class="marker-key">
-                  <div><dt class="arrow-key">红箭头</dt><dd>攻略里角色的行进方向</dd></div>
-                  <div><dt class="view-key">绿弧</dt><dd>攻略里的镜头朝向</dd></div>
+                  <div><dt class="arrow-key">箭头</dt><dd>攻略里角色的行进方向</dd></div>
+                  <div><dt class="view-key">弧线</dt><dd>攻略里的镜头朝向</dd></div>
                 </dl>
                 <button class="text-action" type="button" data-open-pane="tab-bearing">设置方位标记<svg class="ico" aria-hidden="true"><use href="#i-next"></use></svg></button>
               </div>
@@ -271,7 +318,7 @@
               </div>
               <div class="card-body">
                 <label class="setting" for="setBearing">
-                  <span class="setting-text"><strong>显示方位箭头</strong><small>红箭头显示角色的行进方向，绿弧显示镜头朝向。</small></span>
+                  <span class="setting-text"><strong>显示方位箭头</strong><small>箭头显示角色的行进方向，弧线显示镜头朝向。</small></span>
                   <span class="switch"><input type="checkbox" id="setBearing" /></span>
                 </label>
                 <div class="setting">
@@ -279,11 +326,42 @@
                   <span class="setting-ctrl"><input type="range" id="setBearingSize" min="60" max="240" step="5" /><span class="val" id="sizeVal">110</span></span>
                 </div>
 
+                <div class="setting">
+                  <span class="setting-text"><strong>标记颜色</strong><small>摆放时可预览标记。</small></span>
+                  <span class="setting-ctrl marker-colors">
+                    <label for="markerArrow">箭头</label><input type="color" id="markerArrow" />
+                    <label for="markerView">弧线</label><input type="color" id="markerView" />
+                  </span>
+                </div>
+                <div class="setting">
+                  <label class="setting-text" for="markerThickness"><strong>标记粗细</strong></label>
+                  <span class="setting-ctrl"><input type="range" id="markerThickness" min="65" max="150" step="5" /><span class="val" id="markerThicknessVal"></span></span>
+                </div>
+                <div class="setting">
+                  <label class="setting-text" for="markerOpacity"><strong>标记不透明度</strong></label>
+                  <span class="setting-ctrl"><input type="range" id="markerOpacity" min="25" max="100" step="5" /><span class="val" id="markerOpacityVal"></span></span>
+                </div>
+                <label class="setting" for="markerSmoothing">
+                  <span class="setting-text"><strong>转向平滑</strong><small>稳定模式会过滤轻微抖动，大幅转向仍立即跟随。</small></span>
+                  <span class="setting-ctrl"><select class="sel" id="markerSmoothing">
+                    <option value="snappy">灵敏</option>
+                    <option value="balanced">均衡</option>
+                    <option value="steady">稳定</option>
+                  </select></span>
+                </label>
+                <label class="setting" for="markerRate">
+                  <span class="setting-text"><strong>识别频率</strong><small>自动和节能模式会在剧情或小地图消失时降频。</small></span>
+                  <span class="setting-ctrl"><select class="sel" id="markerRate">
+                    <option value="auto">自动 · 最高 30 帧/秒</option>
+                    <option value="economy">节能 · 最高 15 帧/秒</option>
+                    <option value="full">逐帧识别</option>
+                  </select></span>
+                </label>
                 <label class="setting" for="setOverlayRadar">
                   <span class="setting-ico"><svg class="ico"><use href="#i-compass"></use></svg></span>
                   <span class="setting-text">
                     <strong>圈上加四轴方位</strong>
-                    <small>开 = 圆环上多画北/东/南/西四轴，字幕里出现方位时点亮对应方向；关 = 只画圆环、红箭头、绿弧（原版画法）</small>
+                    <small>在圆环上显示北、东、南、西。字幕里出现方位时，点亮对应方向。</small>
                   </span>
                   <span class="switch"><input type="checkbox" id="setOverlayRadar" /></span>
                 </label>
@@ -291,7 +369,7 @@
                 <label class="setting" for="setGreenArc">
                   <span class="setting-ico"><svg class="ico"><use href="#i-compass"></use></svg></span>
                   <span class="setting-text">
-                    <strong>镜头朝向绿弧</strong>
+                    <strong>镜头朝向弧线</strong>
                     <small>从视频小地图上估算镜头朝向</small>
                   </span>
                   <span class="switch"><input type="checkbox" id="setGreenArc" /></span>
@@ -350,6 +428,68 @@
             </section>
           </div>
 
+          <div class="pane pane-dav" aria-labelledby="davHeading">
+            <div class="pane-head dav-head">
+              <h1 id="davHeading">云同步</h1><span id="davBadge">未配置</span>
+            </div>
+            <section class="card">
+              <div class="card-head">
+                <div class="card-heading"><h2>WebDAV 连接</h2></div>
+                <button class="small ghost head-action" type="button" id="davReset">使用坚果云地址</button>
+              </div>
+              <form class="card-body" id="davForm" autocomplete="off">
+                <div class="dav-fields">
+                  <label class="dav-address">服务器地址
+                    <input id="davServer" type="url" maxlength="2048" spellcheck="false" required />
+                  </label>
+                  <label>账号<input id="davUser" type="text" placeholder="邮箱或 WebDAV 用户名" maxlength="320" spellcheck="false" required /></label>
+                  <label>应用密码<input id="davPassword" type="password" autocomplete="new-password" maxlength="2048" placeholder="输入 WebDAV 应用密码" /></label>
+                </div>
+                <p class="dav-note">坚果云用户请在「账户信息 → 安全选项」添加应用密码。文件保存在服务器的 GIFA-Pro 文件夹中。</p>
+                <div class="dav-actions">
+                  <button type="button" id="davForget" class="small ghost" hidden>移除连接</button>
+                  <button type="button" data-dav="test">测试连接</button>
+                  <button type="submit" id="davSave" class="primary">保存连接</button>
+                </div>
+              </form>
+            </section>
+            <div id="davMessage" role="status" aria-live="polite"></div>
+            <section class="card">
+              <div class="card-head">
+                <div class="card-heading"><h2>观看数据</h2></div>
+                <button class="small primary head-action" type="button" data-dav="sync" disabled>立即同步</button>
+              </div>
+              <div class="card-body">
+                <label class="setting" for="davAuto">
+                  <span class="setting-text"><strong>自动同步</strong>
+                    <small>启动时合并云端进度、清单、分类、历史记录、书签和常用 UP 主。正常退出时合并并备份一次，收进托盘不会触发。</small>
+                  </span>
+                  <span class="switch"><input type="checkbox" id="davAuto" form="davForm" checked /></span>
+                </label>
+                <div class="dav-times">
+                  <span>最近拉取 <b id="davPulled">暂无</b></span>
+                  <span>最近备份 <b id="davPushed">暂无</b></span>
+                </div>
+              </div>
+            </section>
+            <section class="card">
+              <div class="card-head"><div class="card-heading"><h2>仅手动同步</h2></div></div>
+              <div class="card-body">
+                <div class="setting">
+                  <div class="setting-text"><strong>软件设置</strong>
+                    <small>包括快捷键、方位布局、播放偏好等。恢复前会保留本机配置，确认后重启生效。</small></div>
+                  <div class="dav-actions"><button class="small" data-dav="settings-push" disabled>备份设置</button><button class="small" data-dav="settings-pull" disabled>恢复设置</button></div>
+                </div>
+                <div class="setting">
+                  <div class="setting-text"><strong>B 站登录状态</strong>
+                    <small>仅限 GIFA 内的登录会话。使用独立口令加密后再上传，恢复时需要同一口令，B 站可能要求重新登录。</small></div>
+                  <div class="dav-actions"><button class="small" data-dav="login-push" disabled>备份登录</button><button class="small" data-dav="login-pull" disabled>恢复登录</button></div>
+                </div>
+                <p class="dav-note">观看数据和软件设置以 JSON 文件保存，请使用个人私有目录。网盘密码只在本机加密保存。</p>
+              </div>
+            </section>
+          </div>
+
           <!-- ---------------------------------------------------------- 浮窗 -->
           <div class="pane pane-window">
             <div class="pane-head">
@@ -376,6 +516,10 @@
                 <button id="btnOpenData" class="small head-action" type="button">数据目录</button>
               </div>
               <div class="card-body">
+                <div class="setting">
+                  <span class="setting-text"><strong>设置与跟跑记录备份</strong><small>启动和退出时自动备份，数据目录的 backups 文件夹保留最近 7 个日期的快照。当天备份会更新。</small></span>
+                  <button class="small" id="btnBackupSettings" type="button">立即备份</button>
+                </div>
                 <label class="setting" for="setClipboardWatch">
                   <span class="setting-name">监听 B 站视频链接</span>
                   <span class="switch"><input type="checkbox" id="setClipboardWatch" /></span>
@@ -389,6 +533,23 @@
                   <span class="setting-ico"><svg class="ico"><use href="#i-resume"></use></svg></span>
                   <span class="setting-text"><strong>启动时续播</strong><small>打开助手时继续上次看的分 P。</small></span>
                   <span class="switch"><input type="checkbox" id="setResumeOnLaunch" /></span>
+                </label>
+                <div class="setting">
+                  <span class="setting-text"><strong>浮窗位置</strong><small>在当前屏幕快速定位，退出时记住最后的位置。</small></span>
+                  <span class="setting-ctrl disc-tools">
+                    <button type="button" class="small" data-corner="tl">左上</button>
+                    <button type="button" class="small" data-corner="tr">右上</button>
+                    <button type="button" class="small" data-corner="bl">左下</button>
+                    <button type="button" class="small" data-corner="br">右下</button>
+                  </span>
+                </div>
+                <label class="setting" for="setDirectionOnly">
+                  <span class="setting-text"><strong>纯方向模式</strong><small>跟跑中隐藏视频，保留声音和方位提示。可用「隐藏 / 显示浮窗」快捷键恢复。</small></span>
+                  <span class="switch"><input type="checkbox" id="setDirectionOnly" /></span>
+                </label>
+                <label class="setting" for="setFollowGame">
+                  <span class="setting-text"><strong>切出原神时隐藏浮窗</strong><small>切回游戏时恢复。未检测到游戏窗口时正常显示。</small></span>
+                  <span class="switch"><input type="checkbox" id="setFollowGame" /></span>
                 </label>
                 <label class="setting" for="setImmersion">
                   <span class="setting-ico"><svg class="ico"><use href="#i-video"></use></svg></span>
@@ -517,7 +678,7 @@
               <div class="card-head">
                 <span class="card-ico"><svg class="ico"><use href="#i-play"></use></svg></span>
                 <div class="card-heading">
-                  <h2>播放倍速</h2>
+                  <h2>播放与跟跑</h2>
                 </div>
               </div>
               <div class="card-body">
@@ -540,11 +701,89 @@
                   </span>
                 </div>
 
+                <label class="setting" for="pauseRewind">
+                  <span class="setting-ico"><svg class="ico"><use href="#i-clock"></use></svg></span>
+                  <span class="setting-text"><strong>暂停后回退</strong><small id="pauseRewindHint">暂停不足 30 秒，继续播放时回看前几秒。</small></span>
+                  <span class="setting-ctrl">
+                    <select id="pauseRewind" class="sel">
+                      <option value="0">关闭</option>
+                      <option value="1">1 秒</option>
+                      <option value="2">2 秒</option>
+                      <option value="3">3 秒</option>
+                      <option value="5">5 秒</option>
+                      <option value="10">10 秒</option>
+                    </select>
+                  </span>
+                </label>
+                <label class="setting" for="longPauseRewind">
+                  <span class="setting-ico"><svg class="ico"><use href="#i-clock"></use></svg></span>
+                  <span class="setting-text"><strong>暂停满 30 秒后回退</strong><small id="longPauseRewindHint">手动拖动进度条后继续播放，不会额外回退。</small></span>
+                  <span class="setting-ctrl">
+                    <select id="longPauseRewind" class="sel">
+                      <option value="0">关闭</option>
+                      <option value="1">1 秒</option>
+                      <option value="2">2 秒</option>
+                      <option value="3">3 秒</option>
+                      <option value="5">5 秒</option>
+                      <option value="10">10 秒</option>
+                    </select>
+                  </span>
+                </label>
+                <label class="setting" for="reopenRewind">
+                  <span class="setting-ico"><svg class="ico"><use href="#i-clock"></use></svg></span>
+                  <span class="setting-text"><strong>续播时回退</strong><small id="reopenRewindHint">重新打开有进度的攻略时生效，不影响书签跳转。</small></span>
+                  <span class="setting-ctrl">
+                    <select id="reopenRewind" class="sel">
+                      <option value="0">关闭</option>
+                      <option value="1">1 秒</option>
+                      <option value="2">2 秒</option>
+                      <option value="3">3 秒</option>
+                      <option value="5">5 秒</option>
+                      <option value="10">10 秒</option>
+                    </select>
+                  </span>
+                </label>
+                <div class="setting">
+                  <span class="setting-ico"><svg class="ico"><use href="#i-clock"></use></svg></span>
+                  <span class="setting-text"><strong><label for="setHoldRate">长按临时加速</label></strong><small id="holdRateHint">按住 F8 使用这个倍速，松开恢复。</small></span>
+                  <span class="setting-ctrl">
+                    <select id="setHoldRate" class="sel">
+                      <option value="1.25">1.25 倍</option>
+                      <option value="1.5">1.5 倍</option>
+                      <option value="2" selected>2 倍</option>
+                      <option value="2.5">2.5 倍</option>
+                      <option value="3">3 倍</option>
+                    </select>
+                  </span>
+                </div>
+                <label class="setting" for="slowPlaybackRate">
+                  <span class="setting-ico"><svg class="ico"><use href="#i-clock"></use></svg></span>
+                  <span class="setting-text"><strong>长按临时慢放</strong><small id="slowPlaybackRateHint">按住 F9 放慢播放，松开恢复。</small></span>
+                  <span class="setting-ctrl">
+                    <select id="slowPlaybackRate" class="sel">
+                      <option value="0.25">0.25 倍</option>
+                      <option value="0.5">0.5 倍</option>
+                      <option value="0.75">0.75 倍</option>
+                    </select>
+                  </span>
+                </label>
+                <p class="tip" id="sectionLoopHint"></p>
+                <p class="tip" id="cycleSpeedHint">Alt+S 在 1、1.25、1.5 和 2 倍之间切换。常规倍速会自动保存。</p>
+              </div>
+            </section>
+            <section class="card">
+              <div class="card-head">
+                <span class="card-ico"><svg class="ico"><use href="#i-play"></use></svg></span>
+                <div class="card-heading">
+                  <h2>窗口与托盘</h2>
+                </div>
+              </div>
+              <div class="card-body">
                 <label class="setting" for="setRatioLock">
                   <span class="setting-ico"><svg class="ico"><use href="#i-resize"></use></svg></span>
                   <span class="setting-text">
                     <strong>锁定 16:9 比例</strong>
-                    <small>锁的是视频内容区，不含标题栏和控制条；浮窗底部也有个 16:9 按钮</small>
+                    <small>只锁定视频内容区，浮窗标题栏也可以切换。</small>
                   </span>
                   <span class="switch"><input type="checkbox" id="setRatioLock" /></span>
                 </label>
@@ -588,20 +827,6 @@
                   <span class="switch"><input type="checkbox" id="setTrayClickFloat" /></span>
                 </label>
 
-                <div class="setting">
-                  <span class="setting-ico"><svg class="ico"><use href="#i-clock"></use></svg></span>
-                  <span class="setting-text"><strong><label for="setHoldRate">长按临时倍速</label></strong><small id="holdRateHint">按住 F8 使用这个倍速，松开恢复。</small></span>
-                  <span class="setting-ctrl">
-                    <select id="setHoldRate" class="sel">
-                      <option value="1.25">1.25 倍</option>
-                      <option value="1.5">1.5 倍</option>
-                      <option value="2" selected>2 倍</option>
-                      <option value="2.5">2.5 倍</option>
-                      <option value="3">3 倍</option>
-                    </select>
-                  </span>
-                </div>
-                <p class="tip" id="cycleSpeedHint">Alt+S 在 1、1.25、1.5 和 2 倍之间切换。常规倍速会自动保存。</p>
               </div>
             </section>
           </div>
@@ -987,6 +1212,21 @@
                   <span class="setting-text"><strong>启用手柄快捷键</strong><small id="gamepadStatus" role="status">正在检测手柄…</small></span>
                   <span class="switch"><input type="checkbox" id="setGamepadEnabled" /></span>
                 </label>
+                <div class="setting">
+                  <label class="setting-text" for="discRadius"><strong>圆盘半径</strong></label>
+                  <span class="setting-ctrl"><input type="range" id="discRadius" min="60" max="320" step="4" /><span class="val" id="discRadiusVal"></span></span>
+                </div>
+                <div class="setting">
+                  <label class="setting-text" for="discThreshold"><strong>右摇杆触发力度</strong><small>数值越低，轻推越容易选中扇区。</small></label>
+                  <span class="setting-ctrl"><input type="range" id="discThreshold" min="40" max="90" step="5" /><span class="val" id="discThresholdVal"></span></span>
+                </div>
+                <div class="setting">
+                  <span class="setting-text"><strong>圆盘位置</strong><small id="discPosition">主屏幕中央</small></span>
+                  <span class="setting-ctrl disc-tools">
+                    <button id="btnDiscCenter" class="small" type="button">居中</button>
+                    <button id="btnDiscPlace" class="small" type="button">拖动摆放</button>
+                  </span>
+                </div>
                 <div class="gp-body">
                   <canvas id="gpDisc" class="gp-disc"></canvas>
                   <div id="gpList" class="hk-list gp-list"></div>
@@ -1056,9 +1296,19 @@
       </footer>
     </dialog>
 
+    <dialog id="davDialog" class="update-dialog" aria-labelledby="davDialogTitle">
+      <form id="davSecretForm" class="card-body" autocomplete="off">
+        <h2 id="davDialogTitle"></h2>
+        <p class="dav-note" id="davExplanation"></p>
+        <label class="dav-secret">独立加密口令<input type="password" id="davSecret" autocomplete="new-password" minlength="12" maxlength="256" required /></label>
+        <label class="dav-secret" id="davRepeatLabel">确认加密口令<input type="password" id="davRepeat" autocomplete="new-password" maxlength="256" /></label>
+        <div class="dav-actions"><button id="davCancel" type="button">取消</button><button class="primary" type="submit">继续</button></div>
+      </form>
+    </dialog>
     <div id="toast" role="status"></div>
     <!-- 手柄卡片里的圆盘参考图和浮窗共用同一套画法，见 src/disc/disc-draw.js -->
     <script src="../disc/disc-draw.js"></script>
     <script src="console.js"></script>
+    <script src="webdav.js"></script>
   </body>
 </html>

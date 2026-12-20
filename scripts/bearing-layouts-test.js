@@ -32,7 +32,7 @@ function rejectUnchanged(bearing, command) {
   assert.deepEqual(bearing, before);
 }
 
-test('fresh state offers the two calibrated creator presets by name', () => {
+test('fresh state offers the three calibrated creator presets by name', () => {
   assert.equal(BUILTIN_LAYOUT_ID, 'builtin');
   const builtin = {
     id: BUILTIN_LAYOUT_ID,
@@ -50,7 +50,12 @@ test('fresh state offers the two calibrated creator presets by name', () => {
     centered: true,
     revision: 0
   };
-  const expected = { layouts: [builtin, pangolin], defaultLayoutId: builtin.id, activeLayoutId: builtin.id };
+  const hanqing = {
+    id: 'hanqing', name: '汉卿导航 · 放大地图',
+    roi: { cx: 250 / 1920, cy: 248 / 1080, r: 222 / 1920 },
+    builtIn: true, centered: true, revision: 0
+  };
+  const expected = { layouts: [builtin, pangolin, hanqing], defaultLayoutId: builtin.id, activeLayoutId: builtin.id };
   const bearing = loadBearingLayouts({});
   assert.deepEqual(DEFAULT_BEARING_LAYOUTS, expected);
   assert.deepEqual(bearing, expected);
@@ -242,7 +247,7 @@ test('the launcher shows each creator name without a startup badge', () => {
   const render = [declaration(ui, 'currentLayout'), declaration(ui, 'renderLayouts'), 'renderLayouts(bearing);'].join('\n');
   const globals = { bearing, state: { boot: { settings: { bearing } } }, $: element, document: { createElement: () => ({}) } };
   vm.runInNewContext(render, globals);
-  assert.deepEqual(element('bearingLayout').children.map(({textContent}) => textContent), ['你的影月月', '提瓦特高级特工穿山甲']);
+  assert.deepEqual(element('bearingLayout').children.map(({textContent}) => textContent), ['你的影月月', '提瓦特高级特工穿山甲', '汉卿导航 · 放大地图']);
   assert.equal(element('bearingLayout').value, 'pangolin');
   assert.equal(element('btnRenameLayout').disabled, true);
 });
@@ -263,10 +268,8 @@ test('the video guest samples only the selected layout and clears stale directio
   const listeners = {};
   const mainCode = source('main.js');
   const start = mainCode.indexOf("  ipcMain.on('overlay:bearing', ");
-  /* 合并上游 v0.2.8 后，overlay:enable 前面多了 playback:get / playback:update 等
-   * 处理器。这里只抽取 overlay:bearing 这一个，避免把无关代码拉进沙箱
-   * （它们依赖 playbackState 等本测试没提供的实现）。 */
-  const end = mainCode.indexOf("  ipcMain.handle('playback:get'", start);
+  assert.equal(mainCode.lastIndexOf("  ipcMain.on('overlay:bearing', "), start);
+  const end = mainCode.indexOf("\n  });", start) + 6;
   assert.ok(start >= 0 && end > start);
   vm.runInNewContext(mainCode.slice(start, end), {
     ipcMain: { on: (name, callback) => { listeners[name] = callback; }, handle() {} },
@@ -281,11 +284,11 @@ test('the video guest samples only the selected layout and clears stale directio
   bearing.enabled = true;
   const appCode = source('renderer/app.js');
   const app = vm.createContext({
-    state: { guestReady: true, boot: { settings: { bearing } }, video: { playing: true } },
+    state: { guestReady: true, boot: { settings: { bearing, enableVisionGreenArc: true } }, video: { playing: true } },
     sendPlayer: (message) => guest.setBearing(message),
     window: { api: { bearing: (payload) => listeners['overlay:bearing']({ sender: win.webContents }, payload) } },
-    setTimeout: (callback) => { pendingTimers.add(callback); return callback; },
-    clearTimeout: (timer) => pendingTimers.delete(timer)
+    setInterval: (callback) => { pendingTimers.add(callback); return callback; },
+    clearInterval: (timer) => pendingTimers.delete(timer)
   });
   const hintVariables = 'let layoutHintTimer = null; let layoutHinted = false;';
   vm.runInContext(hintVariables + ['currentLayout', 'matchesCurrentLayout', 'syncBearingToGuest', 'resetLayoutHint', 'onGuestBearing']
@@ -342,4 +345,10 @@ test('the video guest samples only the selected layout and clears stale directio
   guest.tickBearing();
   assert.equal(onScreen.at(-1).angle, 75);
   assert.equal(pendingTimers.size, 0);
+  app.state.boot.settings.enableVisionGreenArc = false;
+  app.syncBearingToGuest();
+  guest.analyzeConeWithRecovery = () => assert.fail('strong arrow does not need the cone scan');
+  now += 500;
+  guest.tickBearing();
+  assert.equal(onScreen.at(-1).view, null);
 });
